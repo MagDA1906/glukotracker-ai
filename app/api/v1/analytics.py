@@ -1,10 +1,14 @@
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.dependencies import get_analytics_service
-from app.schemas.analytics import GlucoseStatisticsResponse
+from app.schemas.analytics import (
+    GlucoseStatisticsResponse,
+    TimeInRangeResponse,
+)
 from app.services.analytics.service import AnalyticsService
 
 router = APIRouter(
@@ -38,5 +42,37 @@ async def get_statistics(
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+
+
+@router.get(
+    "/time-in-range",
+    response_model=TimeInRangeResponse,
+)
+async def get_time_in_range(
+    dataset_id: UUID,
+    start: datetime,
+    end: datetime,
+    lower_bound: Decimal,
+    upper_bound: Decimal,
+    service: AnalyticsService = Depends(get_analytics_service),
+):
+    try:
+        return await service.get_time_in_range(
+            dataset_id=dataset_id,
+            start=start,
+            end=end,
+            lower_bound=lower_bound,
+            upper_bound=upper_bound,
+        )
+    except ValueError as error:
+        status_code = (
+            status.HTTP_404_NOT_FOUND
+            if str(error) == "Dataset not found"
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+        raise HTTPException(
+            status_code=status_code,
             detail=str(error),
         ) from error
