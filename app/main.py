@@ -5,6 +5,7 @@ from fastapi import Depends, FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.analytics import router as analytics_router
 from app.api.v1.datasets import router as datasets_router
 from app.api.v1.measurements import router as measurements_router
 from app.database.connection import engine
@@ -26,6 +27,7 @@ app = FastAPI(
 
 app.include_router(datasets_router, prefix="/api/v1")
 app.include_router(measurements_router, prefix="/api/v1")
+app.include_router(analytics_router, prefix="/api/v1")
 
 
 @app.get("/health")
