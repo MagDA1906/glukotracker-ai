@@ -1,6 +1,6 @@
 # GlukoTracker AI
 
-Glucose analytics: collecting glucose readings into datasets and computing analytics over them.
+Glucose analytics: collecting glucose measurements into datasets and computing analytics over them.
 
 ## Language
 

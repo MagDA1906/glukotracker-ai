@@ -55,11 +55,6 @@ class GlucoseMeasurementRepository:
         self.session.add_all(created)
         await self.session.flush()
 
-        # Reload stored values so results match the database representation
-        # (e.g. Numeric(5, 2) scale), like the single create does.
-        for measurement in created:
-            await self.session.refresh(measurement)
-
         return created
 
     async def get_by_dataset(

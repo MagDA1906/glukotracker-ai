@@ -56,10 +56,17 @@ class GlucoseMeasurementService:
             if dataset is None:
                 raise ValueError("Dataset not found")
 
-            return await self.repository.create_many(
+            created = await self.repository.create_many(
                 dataset_id=dataset_id,
                 measurements=measurements,
             )
+
+            # Reload stored values (e.g. Numeric(5, 2) scale) so the result
+            # matches the database representation, as the single create does.
+            for measurement in created:
+                await self.repository.session.refresh(measurement)
+
+        return created
 
     async def get_measurements(
         self,

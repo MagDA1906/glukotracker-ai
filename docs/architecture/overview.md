@@ -69,9 +69,9 @@ The default `max_gap` is 15 minutes.
 ### Request and Response
 
 - The request body is `{"measurements": [...]}`; each item uses the same validation rules as the single-measurement endpoint (`GlucoseMeasurementCreate`).
-- The list must contain between 1 and 2000 items. 2000 covers one day of one-minute CGM readings (1440) with margin; clients with a larger backlog split it into several requests, each of which is atomic on its own.
+- The list must contain between 1 and 2000 items. 2000 covers one day of one-minute CGM measurements (1440) with margin; clients with a larger backlog split it into several requests, each of which is atomic on its own.
 - The response is `201` with `{"measurements": [...]}` of `GlucoseMeasurementResponse`, in request order.
-- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown Dataset → `404`. Body validation runs first, so an invalid body for an unknown Dataset returns `422`.
+- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for an unknown Dataset returns `422`.
 - Measurements are not deduplicated, matching the single-measurement endpoint.
 
 ### Client Notes
@@ -85,19 +85,19 @@ PostgreSQL is used as the persistent storage layer.
 
 SQLAlchemy provides asynchronous database access.
 
-### Transaction Management
-
-- The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
-- Repositories add and flush; they never commit or begin transactions.
-- All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
-- Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
-
 Alembic manages database schema migrations.
 
 Development and automated tests use separate databases:
 
 - `glukotracker` — local development.
 - `glukotracker_test` — automated tests.
+
+### Transaction Management
+
+- The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
+- Repositories add and flush; they never commit or begin transactions.
+- All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
+- Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
 
 ## 7. Testing
 

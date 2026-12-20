@@ -75,10 +75,7 @@ async def create_measurements_bulk(
             detail=str(error),
         ) from error
 
-    return GlucoseMeasurementBulkResponse.model_validate(
-        {"measurements": measurements},
-        from_attributes=True,
-    )
+    return {"measurements": measurements}
 
 
 @router.get(

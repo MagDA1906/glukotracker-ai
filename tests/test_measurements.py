@@ -218,6 +218,8 @@ async def test_bulk_ingestion_leaves_nothing_stored_when_saving_fails(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    # Request validation rejects bad payloads before they reach the database,
+    # so a mid-save failure can only be simulated below the HTTP seam.
     dataset_id = await _create_dataset(client)
 
     create_many = GlucoseMeasurementRepository.create_many
@@ -248,3 +250,16 @@ async def test_bulk_ingestion_leaves_nothing_stored_when_saving_fails(
     stored = await client.get(f"/api/v1/datasets/{dataset_id}/measurements")
     assert stored.status_code == 200
     assert stored.json() == []
+
+
+@pytest.mark.anyio
+async def test_bulk_ingestion_validates_body_before_checking_dataset(
+    client: AsyncClient,
+):
+    response = await client.post(
+        "/api/v1/datasets/00000000-0000-0000-0000-000000000000"
+        "/measurements/bulk",
+        json={"measurements": []},
+    )
+
+    assert response.status_code == 422
