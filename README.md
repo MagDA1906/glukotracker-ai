@@ -64,10 +64,9 @@ PostgreSQL applies `DB_PASSWORD` and the scripts in `docker/initdb/` only when i
 
 ## Running several copies
 
-Containers and volumes are named after the Compose project, which defaults to the directory name. Two clones in directories with the same name therefore share a database volume. Give each copy its own project name and `DB_PORT`:
+Containers and volumes are named after the Compose project, which defaults to the directory name. Two clones in directories with the same name therefore share a database volume. To keep them apart, set a project name and a free port in each copy's `.env` before starting it:
 
-```bash
-DB_PORT=5433 docker compose -p gluko-fresh up -d --wait db
 ```
-
-Set the same `DB_PORT` in that copy's `.env` so that the application uses it too.
+COMPOSE_PROJECT_NAME=gluko-fresh
+DB_PORT=5433
+```

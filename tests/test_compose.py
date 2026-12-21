@@ -37,19 +37,26 @@ def compose_config(tmp_path: Path, **db_env: str) -> subprocess.CompletedProcess
     )
 
 
+def test_database_gets_password_from_environment(tmp_path: Path):
+    result = compose_config(tmp_path, DB_PASSWORD="from-env")
+
+    assert result.returncode == 0, result.stderr
+    db = json.loads(result.stdout)["services"]["db"]
+    assert db["environment"]["POSTGRES_PASSWORD"] == "from-env"
+
+
 @pytest.mark.parametrize(
     ("db_env", "published_port"),
     [({}, "5432"), ({"DB_PORT": "6543"}, "6543")],
     ids=["default-port", "custom-port"],
 )
-def test_database_gets_password_and_listens_on_localhost_only(
+def test_database_listens_on_localhost_only(
     tmp_path: Path, db_env: dict[str, str], published_port: str
 ):
     result = compose_config(tmp_path, DB_PASSWORD="from-env", **db_env)
 
     assert result.returncode == 0, result.stderr
     db = json.loads(result.stdout)["services"]["db"]
-    assert db["environment"]["POSTGRES_PASSWORD"] == "from-env"
     assert [(p["host_ip"], p["published"], p["target"]) for p in db["ports"]] == [
         ("127.0.0.1", published_port, 5432)
     ]

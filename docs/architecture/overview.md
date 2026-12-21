@@ -108,9 +108,11 @@ Development and automated tests use separate databases:
 
 ## 7. Testing
 
-The project has two test levels:
+The project has two main test levels:
 
 - Integration tests — API endpoints and database interactions.
 - Unit tests — isolated business and analytics calculations.
+
+Configuration tests complement them: connection settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
 
 The integration test fixture uses a transaction that is rolled back after each test.
