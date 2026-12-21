@@ -12,6 +12,7 @@ from app.services.analytics.time_in_range import (
     TimeInRangeStatistics,
     calculate_time_in_range,
 )
+from app.services.errors import DatasetNotFoundError
 
 
 class AnalyticsService:
@@ -32,7 +33,7 @@ class AnalyticsService:
         dataset = await self.dataset_repository.get_by_id(dataset_id)
 
         if dataset is None:
-            raise ValueError("Dataset not found")
+            raise DatasetNotFoundError
 
         measurements = await self.repository.get_values(
             dataset_id=dataset_id,
@@ -56,7 +57,7 @@ class AnalyticsService:
         dataset = await self.dataset_repository.get_by_id(dataset_id)
 
         if dataset is None:
-            raise ValueError("Dataset not found")
+            raise DatasetNotFoundError
 
         measurements = (
             await self.repository.get_measurements_for_time_in_range(

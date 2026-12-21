@@ -10,6 +10,7 @@ from app.schemas.analytics import (
     TimeInRangeResponse,
 )
 from app.services.analytics.service import AnalyticsService
+from app.services.errors import DatasetNotFoundError
 
 router = APIRouter(
     prefix="/datasets/{dataset_id}/analytics",
@@ -39,7 +40,7 @@ async def get_statistics(
             start=start,
             end=end,
         )
-    except ValueError as error:
+    except DatasetNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
@@ -66,13 +67,13 @@ async def get_time_in_range(
             lower_bound=lower_bound,
             upper_bound=upper_bound,
         )
-    except ValueError as error:
-        status_code = (
-            status.HTTP_404_NOT_FOUND
-            if str(error) == "Dataset not found"
-            else status.HTTP_422_UNPROCESSABLE_CONTENT
-        )
+    except DatasetNotFoundError as error:
         raise HTTPException(
-            status_code=status_code,
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(error),
         ) from error

@@ -11,6 +11,7 @@ from app.schemas.glucose_measurement import (
     GlucoseMeasurementCreate,
     GlucoseMeasurementResponse,
 )
+from app.services.errors import DatasetNotFoundError
 from app.services.glucose_measurements import GlucoseMeasurementService
 
 router = APIRouter(
@@ -37,7 +38,7 @@ async def create_measurement(
             measured_at=payload.measured_at,
             value=payload.value,
         )
-    except ValueError as error:
+    except DatasetNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
@@ -69,7 +70,7 @@ async def create_measurements_bulk(
                 for item in payload.measurements
             ],
         )
-    except ValueError as error:
+    except DatasetNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
@@ -90,7 +91,7 @@ async def get_measurements(
 ):
     try:
         return await service.get_measurements(dataset_id)
-    except ValueError as error:
+    except DatasetNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),

@@ -263,3 +263,63 @@ async def test_bulk_ingestion_validates_body_before_checking_dataset(
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_create_measurement_does_not_report_storage_failure_as_404(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    dataset_id = await _create_dataset(client)
+
+    async def fail(self, dataset_id, measured_at, value):
+        raise ValueError("Simulated storage failure")
+
+    monkeypatch.setattr(GlucoseMeasurementRepository, "create", fail)
+
+    # An unhandled error (HTTP 500 in production) is re-raised by the test
+    # transport; a response here would mean it was mapped to a client error.
+    with pytest.raises(ValueError, match="Simulated storage failure"):
+        await client.post(
+            f"/api/v1/datasets/{dataset_id}/measurements",
+            json={"measured_at": "2026-12-20T08:00:00Z", "value": "5.40"},
+        )
+
+
+@pytest.mark.anyio
+async def test_bulk_ingestion_does_not_report_storage_failure_as_404(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    dataset_id = await _create_dataset(client)
+
+    async def fail(self, dataset_id, measurements):
+        raise ValueError("Simulated storage failure")
+
+    monkeypatch.setattr(GlucoseMeasurementRepository, "create_many", fail)
+
+    with pytest.raises(ValueError, match="Simulated storage failure"):
+        await client.post(
+            f"/api/v1/datasets/{dataset_id}/measurements/bulk",
+            json={
+                "measurements": [
+                    {"measured_at": "2026-12-20T08:00:00Z", "value": 5.4},
+                ],
+            },
+        )
+
+
+@pytest.mark.anyio
+async def test_get_measurements_does_not_report_storage_failure_as_404(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    dataset_id = await _create_dataset(client)
+
+    async def fail(self, dataset_id):
+        raise ValueError("Simulated storage failure")
+
+    monkeypatch.setattr(GlucoseMeasurementRepository, "get_by_dataset", fail)
+
+    with pytest.raises(ValueError, match="Simulated storage failure"):
+        await client.get(f"/api/v1/datasets/{dataset_id}/measurements")
