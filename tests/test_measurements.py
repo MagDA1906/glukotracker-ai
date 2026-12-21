@@ -307,3 +307,19 @@ async def test_bulk_ingestion_does_not_report_storage_failure_as_404(
                 ],
             },
         )
+
+
+@pytest.mark.anyio
+async def test_get_measurements_does_not_report_storage_failure_as_404(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    dataset_id = await _create_dataset(client)
+
+    async def fail(self, dataset_id):
+        raise ValueError("Simulated storage failure")
+
+    monkeypatch.setattr(GlucoseMeasurementRepository, "get_by_dataset", fail)
+
+    with pytest.raises(ValueError, match="Simulated storage failure"):
+        await client.get(f"/api/v1/datasets/{dataset_id}/measurements")

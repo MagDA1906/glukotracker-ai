@@ -88,6 +88,7 @@ async def test_get_glucose_statistics_for_nonexistent_dataset(client):
     )
 
     assert response.status_code == 404
+    assert response.json() == {"detail": "Dataset not found"}
 
 
 @pytest.mark.anyio
