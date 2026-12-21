@@ -22,7 +22,7 @@ def calculate_statistics(
         )
 
     return GlucoseStatistics(
-        mean=sum(values) / len(values),
+        mean=sum(values, Decimal(0)) / len(values),
         minimum=min(values),
         maximum=max(values),
         count=len(values),
