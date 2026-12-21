@@ -1,6 +1,7 @@
 import os
 from collections.abc import AsyncGenerator
 
+# The engine is created at import time, so this must run before importing it.
 os.environ["DB_NAME"] = "glukotracker_test"
 
 import pytest
@@ -10,6 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.connection import engine
 from app.database.session import get_session
 from app.main import app
+from tests.database_guard import ensure_test_database
+
+ensure_test_database(engine.url)
 
 
 @pytest.fixture
