@@ -21,3 +21,7 @@ htmlcov/
 
 # macOS
 .DS_Store
+
+# Local agent skills (private)
+.claude/skills/
+.agents/
