@@ -8,7 +8,11 @@ from app.repositories.glucose_measurement import (
     GlucoseMeasurementRepository,
     NewGlucoseMeasurement,
 )
-from app.services.errors import DatasetNotFoundError
+from app.services.errors import (
+    DatasetNotFoundError,
+    MeasurementConflict,
+    MeasurementConflictError,
+)
 
 
 class GlucoseMeasurementService:
@@ -32,8 +36,7 @@ class GlucoseMeasurementService:
                 dataset_id=dataset_id,
                 measurement=measurement,
             )
-
-        await self.repository.session.refresh(created)
+            self._ensure_no_conflicts([measurement], [created])
 
         return created
 
@@ -42,8 +45,8 @@ class GlucoseMeasurementService:
         dataset_id: UUID,
         measurements: Sequence[NewGlucoseMeasurement],
     ) -> list[GlucoseMeasurement]:
-        # Single transaction boundary for the whole batch: the Dataset check
-        # and every insert commit together or roll back together.
+        # Single transaction boundary for the whole batch: the Dataset check,
+        # every insert and the conflict check commit or roll back together.
         async with self.repository.session.begin():
             await self._ensure_dataset_exists(dataset_id)
 
@@ -51,11 +54,7 @@ class GlucoseMeasurementService:
                 dataset_id=dataset_id,
                 measurements=measurements,
             )
-
-            # Reload stored values (e.g. Numeric(5, 2) scale) so the result
-            # matches the database representation, as the single create does.
-            for measurement in created:
-                await self.repository.session.refresh(measurement)
+            self._ensure_no_conflicts(measurements, created)
 
         return created
 
@@ -66,6 +65,28 @@ class GlucoseMeasurementService:
         await self._ensure_dataset_exists(dataset_id)
 
         return await self.repository.get_by_dataset(dataset_id)
+
+    @staticmethod
+    def _ensure_no_conflicts(
+        measurements: Sequence[NewGlucoseMeasurement],
+        stored: Sequence[GlucoseMeasurement],
+    ) -> None:
+        conflicts = [
+            MeasurementConflict(
+                index=index,
+                measured_at=existing.measured_at,
+                # Same scale as the stored value: 5.9 is reported as 5.90.
+                value=measurement.value.quantize(existing.value),
+                existing_value=existing.value,
+            )
+            for index, (measurement, existing) in enumerate(
+                zip(measurements, stored, strict=True)
+            )
+            if measurement.value != existing.value
+        ]
+
+        if conflicts:
+            raise MeasurementConflictError(conflicts)
 
     async def _ensure_dataset_exists(self, dataset_id: UUID) -> None:
         dataset = await self.dataset_repository.get_by_id(dataset_id)

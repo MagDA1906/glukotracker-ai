@@ -72,7 +72,19 @@ The default `max_gap` is 15 minutes.
 - The list must contain between 1 and 2000 items. 2000 covers one day of one-minute CGM measurements (1440) with margin; clients with a larger backlog split it into several requests, each of which is atomic on its own.
 - The response is `201` with `{"measurements": [...]}` of `GlucoseMeasurementResponse`, in request order.
 - Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for an unknown Dataset returns `422`.
-- Measurements are not deduplicated, matching the single-measurement endpoint.
+- Repeated and conflicting measurements follow the rule below, as in the single-measurement endpoint.
+
+### One Measurement per Moment
+
+A Dataset has at most one measurement per moment (`measured_at` as an instant, whatever its time zone). The rule is the same for single create and Bulk Ingestion, between requests and inside one request:
+
+- New moment → the measurement is created.
+- Same moment, same value → `201` with the stored measurement; nothing is written. A request whose response was lost can be sent again.
+- Same moment, different value → `409`, and nothing from the request is stored. The body is `{"detail": "Measurement conflicts with an existing value", "conflicts": [...]}`. It lists every conflict with `index` (bulk only), `measured_at`, `value` and `existing_value`.
+
+Errors are checked in the order `422`, `404`, `409`.
+
+The unique constraint on `(dataset_id, measured_at)` guarantees the rule for concurrent requests. Measurements are inserted with `INSERT … ON CONFLICT DO NOTHING`, and only then compared with what is stored. A check before the insert would not be safe. See [ADR 0001](../adr/0001-reject-conflicting-measurements.md) for why conflicts are not overwritten.
 
 ### Client Notes
 
@@ -102,7 +114,7 @@ Development and automated tests use separate databases:
 ### Transaction Management
 
 - The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
-- Repositories add and flush; they never commit or begin transactions.
+- Repositories add and flush, or execute statements; they never commit or begin transactions.
 - All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
 - Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
 
@@ -115,4 +127,7 @@ The project has two main test levels:
 
 Configuration tests complement them: connection settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
 
-The integration test fixture uses a transaction that is rolled back after each test.
+The integration test fixture uses a transaction that is rolled back after each test. Two kinds of tests do not use it:
+
+- Concurrency tests need two real connections. They commit, and delete their own Dataset afterwards.
+- The migration test runs Alembic on its own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
