@@ -90,7 +90,14 @@ Alembic manages database schema migrations.
 Development and automated tests use separate databases:
 
 - `glukotracker` — local development.
-- `glukotracker_test` — automated tests.
+- `glukotracker_test` — automated tests. The test run stops if the engine points to any other database.
+
+### Connection Settings
+
+- The connection is configured with `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT` and `DB_NAME`. They are read from the environment, then from `.env` in the repository root.
+- `DB_PASSWORD` has no default: the application, Alembic and Docker Compose fail without it.
+- Docker Compose publishes PostgreSQL on `127.0.0.1` only.
+- Setup steps are in the [README](../../README.md).
 
 ### Transaction Management
 
@@ -101,9 +108,11 @@ Development and automated tests use separate databases:
 
 ## 7. Testing
 
-The project has two test levels:
+The project has two main test levels:
 
 - Integration tests — API endpoints and database interactions.
 - Unit tests — isolated business and analytics calculations.
+
+Configuration tests complement them: connection settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
 
 The integration test fixture uses a transaction that is rolled back after each test.
