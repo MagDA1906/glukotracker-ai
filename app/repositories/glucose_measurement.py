@@ -5,16 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import (
-    DateTime,
-    Integer,
-    Numeric,
-    Uuid,
-    column,
-    literal,
-    select,
-    values,
-)
+from sqlalchemy import Integer, column, literal, select, values
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,9 +46,9 @@ class GlucoseMeasurementRepository:
         new = (
             values(
                 column("position", Integer),
-                column("id", Uuid(as_uuid=True)),
-                column("measured_at", DateTime(timezone=True)),
-                column("value", Numeric(5, 2)),
+                column("id", GlucoseMeasurement.id.type),
+                column("measured_at", GlucoseMeasurement.measured_at.type),
+                column("value", GlucoseMeasurement.value.type),
                 name="new",
             )
             .data(
@@ -78,7 +69,7 @@ class GlucoseMeasurementRepository:
                 ["id", "dataset_id", "measured_at", "value"],
                 select(
                     new.c.id,
-                    literal(dataset_id, Uuid(as_uuid=True)),
+                    literal(dataset_id, GlucoseMeasurement.dataset_id.type),
                     new.c.measured_at,
                     new.c.value,
                 ).order_by(new.c.measured_at, new.c.position),

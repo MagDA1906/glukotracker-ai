@@ -1,6 +1,6 @@
 # Reject conflicting Glucose Measurements instead of overwriting them
 
-A **Dataset** holds at most one **Glucose Measurement** per moment. When a measurement arrives for a moment that is already taken, an equal value is a safe retry: it succeeds and returns the stored measurement. A different value is rejected with `409 Conflict`, and in a **Bulk Ingestion** that rejects the whole request. PostgreSQL enforces the rule with a unique constraint, because a check in Python alone cannot stop two concurrent requests.
+A **Dataset** holds at most one **Glucose Measurement** per moment. For a moment that is already taken, an equal value is a safe retry: it succeeds and returns the stored measurement. A different value is rejected with `409 Conflict`, and in a **Bulk Ingestion** that rejects the whole request.
 
 ## Considered Options
 

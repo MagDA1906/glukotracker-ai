@@ -32,13 +32,13 @@ class GlucoseMeasurementService:
         async with self.repository.session.begin():
             await self._ensure_dataset_exists(dataset_id)
 
-            created = await self.repository.create(
+            stored = await self.repository.create(
                 dataset_id=dataset_id,
                 measurement=measurement,
             )
-            self._ensure_no_conflicts([measurement], [created])
+            self._ensure_no_conflicts([measurement], [stored])
 
-        return created
+        return stored
 
     async def create_measurements(
         self,
@@ -50,13 +50,13 @@ class GlucoseMeasurementService:
         async with self.repository.session.begin():
             await self._ensure_dataset_exists(dataset_id)
 
-            created = await self.repository.create_many(
+            stored = await self.repository.create_many(
                 dataset_id=dataset_id,
                 measurements=measurements,
             )
-            self._ensure_no_conflicts(measurements, created)
+            self._ensure_no_conflicts(measurements, stored)
 
-        return created
+        return stored
 
     async def get_measurements(
         self,

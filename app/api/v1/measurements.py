@@ -7,13 +7,11 @@ from fastapi.responses import JSONResponse
 from app.api.dependencies import get_glucose_measurement_service
 from app.repositories.glucose_measurement import NewGlucoseMeasurement
 from app.schemas.glucose_measurement import (
-    BulkMeasurementConflictItem,
     BulkMeasurementConflictResponse,
     GlucoseMeasurementBulkCreate,
     GlucoseMeasurementBulkResponse,
     GlucoseMeasurementCreate,
     GlucoseMeasurementResponse,
-    MeasurementConflictItem,
     MeasurementConflictResponse,
 )
 from app.services.errors import DatasetNotFoundError, MeasurementConflictError
@@ -31,6 +29,20 @@ def _to_new_measurement(
     return NewGlucoseMeasurement(
         measured_at=payload.measured_at,
         value=payload.value,
+    )
+
+
+def _conflict_response(
+    error: MeasurementConflictError,
+    model: type[MeasurementConflictResponse | BulkMeasurementConflictResponse],
+) -> JSONResponse:
+    body = model.model_validate(
+        {"detail": str(error), "conflicts": error.conflicts},
+    )
+
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content=body.model_dump(mode="json"),
     )
 
 
@@ -58,16 +70,7 @@ async def create_measurement(
             detail=str(error),
         ) from error
     except MeasurementConflictError as error:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content=MeasurementConflictResponse(
-                detail=str(error),
-                conflicts=[
-                    MeasurementConflictItem.model_validate(conflict)
-                    for conflict in error.conflicts
-                ],
-            ).model_dump(mode="json"),
-        )
+        return _conflict_response(error, MeasurementConflictResponse)
 
     return measurement
 
@@ -101,16 +104,7 @@ async def create_measurements_bulk(
             detail=str(error),
         ) from error
     except MeasurementConflictError as error:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content=BulkMeasurementConflictResponse(
-                detail=str(error),
-                conflicts=[
-                    BulkMeasurementConflictItem.model_validate(conflict)
-                    for conflict in error.conflicts
-                ],
-            ).model_dump(mode="json"),
-        )
+        return _conflict_response(error, BulkMeasurementConflictResponse)
 
     return {"measurements": measurements}
 

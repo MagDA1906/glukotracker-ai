@@ -97,10 +97,10 @@ async def post_while_moment_is_being_stored(
         return await second
 
 
-async def stored_values(dataset_id: UUID) -> list[Decimal]:
+async def stored_measurements(dataset_id: UUID) -> list[GlucoseMeasurement]:
     async with AsyncSession(engine) as session:
         result = await session.scalars(
-            select(GlucoseMeasurement.value).where(
+            select(GlucoseMeasurement).where(
                 GlucoseMeasurement.dataset_id == dataset_id
             )
         )
@@ -115,7 +115,8 @@ async def test_concurrent_different_value_is_a_conflict(committed_dataset_id: UU
 
     assert response.status_code == 409
     assert response.json()["conflicts"][0]["existing_value"] == "5.40"
-    assert await stored_values(committed_dataset_id) == [Decimal("5.40")]
+    [stored] = await stored_measurements(committed_dataset_id)
+    assert stored.value == Decimal("5.40")
 
 
 @pytest.mark.anyio
@@ -125,4 +126,7 @@ async def test_concurrent_equal_value_succeeds(committed_dataset_id: UUID):
     )
 
     assert response.status_code == 201
-    assert await stored_values(committed_dataset_id) == [Decimal("5.40")]
+    [returned] = response.json()["measurements"]
+    [stored] = await stored_measurements(committed_dataset_id)
+    assert returned["id"] == str(stored.id)
+    assert returned["value"] == "5.40"

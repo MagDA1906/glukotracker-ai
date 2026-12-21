@@ -209,6 +209,42 @@ async def test_different_values_for_one_moment_in_one_request_are_a_conflict(
 
 
 @pytest.mark.anyio
+async def test_items_for_a_stored_moment_are_compared_with_the_stored_value(
+    client: AsyncClient,
+):
+    dataset_id = await create_dataset(client)
+    moment = "2026-12-20T08:00:00Z"
+    await post_single(client, dataset_id, item(moment, "5.4"))
+
+    response = await post_bulk(
+        client,
+        dataset_id,
+        item(moment, "5.9"),
+        item(moment, "6.0"),
+        item(moment, "5.4"),
+    )
+
+    assert response.status_code == 409
+    assert [
+        (conflict["index"], conflict["existing_value"])
+        for conflict in response.json()["conflicts"]
+    ] == [(0, "5.40"), (1, "5.40")]
+
+
+@pytest.mark.anyio
+async def test_unknown_dataset_is_reported_before_a_conflict(client: AsyncClient):
+    response = await post_bulk(
+        client,
+        "00000000-0000-0000-0000-000000000000",
+        item("2026-12-20T08:00:00Z", "5.4"),
+        item("2026-12-20T08:00:00Z", "5.9"),
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Dataset not found"}
+
+
+@pytest.mark.anyio
 async def test_repeated_single_create_returns_stored_measurement(
     client: AsyncClient,
 ):
@@ -264,6 +300,13 @@ async def test_repeat_without_time_zone_returns_stored_measurements(
     assert first.status_code == 201
     assert second.status_code == 201
     assert second.json() == first.json()
+
+    # The same moment, now written with the time zone the API reports.
+    zoned = item(first.json()["measurements"][0]["measured_at"], "5.4")
+    mixed = await post_bulk(client, dataset_id, measurements[0], zoned)
+
+    assert mixed.status_code == 201
+    assert mixed.json()["measurements"] == [first.json()["measurements"][0]] * 2
 
 
 @pytest.mark.anyio
