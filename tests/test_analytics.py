@@ -270,3 +270,53 @@ async def test_get_time_in_range_with_invalid_bounds(client):
     assert response.json()["detail"] == (
         "Lower bound must be less than upper bound"
     )
+
+
+@pytest.mark.anyio
+async def test_get_glucose_statistics_does_not_report_storage_failure_as_404(
+    client,
+    monkeypatch,
+):
+    dataset_response = await client.post(
+        "/api/v1/datasets",
+        json={"name": "Storage failure test"},
+    )
+    dataset_id = dataset_response.json()["id"]
+
+    async def fail(self, dataset_id, start, end):
+        raise ValueError("Simulated storage failure")
+
+    monkeypatch.setattr(AnalyticsRepository, "get_values", fail)
+
+    # An unhandled error (HTTP 500 in production) is re-raised by the test
+    # transport; a response here would mean it was mapped to a client error.
+    with pytest.raises(ValueError, match="Simulated storage failure"):
+        await client.get(
+            f"/api/v1/datasets/{dataset_id}/analytics/statistics",
+            params={
+                "start": "2026-01-01T00:00:00Z",
+                "end": "2026-01-02T00:00:00Z",
+            },
+        )
+
+
+@pytest.mark.anyio
+async def test_get_time_in_range_with_invalid_period(client):
+    dataset_response = await client.post(
+        "/api/v1/datasets",
+        json={"name": "Invalid TIR period test"},
+    )
+    dataset_id = dataset_response.json()["id"]
+
+    response = await client.get(
+        f"/api/v1/datasets/{dataset_id}/analytics/time-in-range",
+        params={
+            "start": "2026-01-01T10:15:00Z",
+            "end": "2026-01-01T10:00:00Z",
+            "lower_bound": "3.9",
+            "upper_bound": "10.0",
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Start must be earlier than end"

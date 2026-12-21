@@ -10,6 +10,7 @@ from app.repositories.glucose_measurement import (
     GlucoseMeasurementRepository,
     NewGlucoseMeasurement,
 )
+from app.services.errors import DatasetNotFoundError
 
 
 class GlucoseMeasurementService:
@@ -28,10 +29,7 @@ class GlucoseMeasurementService:
         value: Decimal,
     ) -> GlucoseMeasurement:
         async with self.repository.session.begin():
-            dataset = await self.dataset_repository.get_by_id(dataset_id)
-
-            if dataset is None:
-                raise ValueError("Dataset not found")
+            await self._ensure_dataset_exists(dataset_id)
 
             measurement = await self.repository.create(
                 dataset_id=dataset_id,
@@ -51,10 +49,7 @@ class GlucoseMeasurementService:
         # Single transaction boundary for the whole batch: the Dataset check
         # and every insert commit together or roll back together.
         async with self.repository.session.begin():
-            dataset = await self.dataset_repository.get_by_id(dataset_id)
-
-            if dataset is None:
-                raise ValueError("Dataset not found")
+            await self._ensure_dataset_exists(dataset_id)
 
             created = await self.repository.create_many(
                 dataset_id=dataset_id,
@@ -72,9 +67,12 @@ class GlucoseMeasurementService:
         self,
         dataset_id: UUID,
     ) -> list[GlucoseMeasurement]:
+        await self._ensure_dataset_exists(dataset_id)
+
+        return await self.repository.get_by_dataset(dataset_id)
+
+    async def _ensure_dataset_exists(self, dataset_id: UUID) -> None:
         dataset = await self.dataset_repository.get_by_id(dataset_id)
 
         if dataset is None:
-            raise ValueError("Dataset not found")
-        
-        return await self.repository.get_by_dataset(dataset_id)
+            raise DatasetNotFoundError
