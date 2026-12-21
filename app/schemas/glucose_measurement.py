@@ -19,3 +19,17 @@ class GlucoseMeasurementResponse(BaseModel):
     measured_at: datetime
     value: Decimal
     created_at: datetime
+
+
+MAX_BULK_MEASUREMENTS = 2000
+
+
+class GlucoseMeasurementBulkCreate(BaseModel):
+    measurements: list[GlucoseMeasurementCreate] = Field(
+        min_length=1,
+        max_length=MAX_BULK_MEASUREMENTS,
+    )
+
+
+class GlucoseMeasurementBulkResponse(BaseModel):
+    measurements: list[GlucoseMeasurementResponse]

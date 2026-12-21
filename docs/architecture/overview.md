@@ -1,0 +1,109 @@
+# Architecture Overview
+
+## 1. System Overview
+
+GlukoTracker AI is an AI-powered glucose analytics backend.
+
+The application exposes an HTTP API using FastAPI and stores glucose measurements in PostgreSQL.
+
+The backend uses an asynchronous SQLAlchemy architecture.
+
+## 2. Architectural Style
+
+The application follows a layered architecture:
+
+- API layer — HTTP endpoints, request validation and response mapping.
+- Service layer — application workflows and business logic.
+- Repository layer — database queries and persistence access.
+- Model layer — SQLAlchemy database entities.
+- Schema layer — API request and response contracts.
+
+Dependencies generally flow from API to services, from services to repositories, and from repositories to database models.
+
+## 3. Application Structure
+
+- `app/api/` — HTTP API and dependency injection.
+- `app/services/` — application and domain logic.
+- `app/repositories/` — database access.
+- `app/models/` — SQLAlchemy entities.
+- `app/schemas/` — API schemas.
+- `app/database/` — database engine and session configuration.
+- `migrations/` — Alembic database migrations.
+- `tests/` — integration and unit tests.
+
+## 4. Analytics Module
+
+Analytics is organized as a separate service module.
+
+### Request Flow
+
+1. The API router receives an analytics request.
+2. The router validates request parameters and resolves the AnalyticsService dependency.
+3. AnalyticsService verifies that the requested Dataset exists.
+4. The service retrieves the required glucose measurements through repositories.
+5. Pure calculation functions process the measurement data.
+6. The API returns the result using the corresponding response schema.
+
+### Calculation Design
+
+Calculation functions are independent of HTTP and database infrastructure.
+
+They receive measurement data and parameters and return immutable dataclass results.
+
+### Time in Range
+
+The Time in Range calculation:
+
+- Uses measurement timestamps and glucose values.
+- Accounts for the last measurement before the requested period.
+- Limits the duration attributed to a measurement using `max_gap`.
+- Classifies valid time as below, in range, or above the configured glucose thresholds.
+- Calculates the percentage of valid time spent in range.
+
+The default `max_gap` is 15 minutes.
+
+## 5. Bulk Ingestion
+
+`POST /api/v1/datasets/{dataset_id}/measurements/bulk` adds several glucose measurements to one Dataset as a single all-or-nothing operation.
+
+### Request and Response
+
+- The request body is `{"measurements": [...]}`; each item uses the same validation rules as the single-measurement endpoint (`GlucoseMeasurementCreate`).
+- The list must contain between 1 and 2000 items. 2000 covers one day of one-minute CGM measurements (1440) with margin; clients with a larger backlog split it into several requests, each of which is atomic on its own.
+- The response is `201` with `{"measurements": [...]}` of `GlucoseMeasurementResponse`, in request order.
+- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for an unknown Dataset returns `422`.
+- Measurements are not deduplicated, matching the single-measurement endpoint.
+
+### Client Notes
+
+- `value` is serialized as a decimal string (e.g. `"5.40"`), not a JSON number.
+- `created_at` includes fractional seconds; ISO 8601 parsers must accept them (e.g. `ISO8601DateFormatter` with `.withFractionalSeconds` on iOS).
+
+## 6. Database
+
+PostgreSQL is used as the persistent storage layer.
+
+SQLAlchemy provides asynchronous database access.
+
+Alembic manages database schema migrations.
+
+Development and automated tests use separate databases:
+
+- `glukotracker` — local development.
+- `glukotracker_test` — automated tests.
+
+### Transaction Management
+
+- The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
+- Repositories add and flush; they never commit or begin transactions.
+- All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
+- Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
+
+## 7. Testing
+
+The project has two test levels:
+
+- Integration tests — API endpoints and database interactions.
+- Unit tests — isolated business and analytics calculations.
+
+The integration test fixture uses a transaction that is rolled back after each test.

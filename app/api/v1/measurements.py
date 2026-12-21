@@ -4,7 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.dependencies import get_glucose_measurement_service
+from app.repositories.glucose_measurement import NewGlucoseMeasurement
 from app.schemas.glucose_measurement import (
+    GlucoseMeasurementBulkCreate,
+    GlucoseMeasurementBulkResponse,
     GlucoseMeasurementCreate,
     GlucoseMeasurementResponse,
 )
@@ -41,6 +44,38 @@ async def create_measurement(
         ) from error
 
     return measurement
+
+
+@router.post(
+    "/bulk",
+    response_model=GlucoseMeasurementBulkResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_measurements_bulk(
+    dataset_id: UUID,
+    payload: GlucoseMeasurementBulkCreate,
+    service: GlucoseMeasurementService = Depends(
+        get_glucose_measurement_service,
+    ),
+):
+    try:
+        measurements = await service.create_measurements(
+            dataset_id=dataset_id,
+            measurements=[
+                NewGlucoseMeasurement(
+                    measured_at=item.measured_at,
+                    value=item.value,
+                )
+                for item in payload.measurements
+            ],
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+
+    return {"measurements": measurements}
 
 
 @router.get(
