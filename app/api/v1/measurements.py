@@ -1,4 +1,3 @@
-
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -93,10 +92,7 @@ async def create_measurements_bulk(
     try:
         measurements = await service.create_measurements(
             dataset_id=dataset_id,
-            measurements=[
-                _to_new_measurement(item)
-                for item in payload.measurements
-            ],
+            measurements=[_to_new_measurement(item) for item in payload.measurements],
         )
     except DatasetNotFoundError as error:
         raise HTTPException(

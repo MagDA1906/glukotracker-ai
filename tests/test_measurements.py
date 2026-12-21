@@ -32,6 +32,7 @@ async def test_create_measurement(client: AsyncClient):
     assert "id" in measurement
     assert "created_at" in measurement
 
+
 @pytest.mark.anyio
 async def test_get_measurements(client: AsyncClient):
     dataset_response = await client.post(
@@ -65,6 +66,7 @@ async def test_get_measurements(client: AsyncClient):
     assert measurements[0]["value"] == "5.60"
     assert measurements[1]["value"] == "6.20"
 
+
 @pytest.mark.anyio
 async def test_get_measurements_for_nonexistent_dataset(
     client: AsyncClient,
@@ -75,6 +77,7 @@ async def test_get_measurements_for_nonexistent_dataset(
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Dataset not found"}
+
 
 @pytest.mark.anyio
 async def test_create_measurement_for_nonexistent_dataset(
@@ -90,6 +93,7 @@ async def test_create_measurement_for_nonexistent_dataset(
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Dataset not found"}
+
 
 async def _create_dataset(client: AsyncClient) -> str:
     response = await client.post(
@@ -200,8 +204,7 @@ async def test_bulk_ingestion_rejects_whole_request_with_invalid_item(
 @pytest.mark.anyio
 async def test_bulk_ingestion_for_nonexistent_dataset(client: AsyncClient):
     response = await client.post(
-        "/api/v1/datasets/00000000-0000-0000-0000-000000000000"
-        "/measurements/bulk",
+        "/api/v1/datasets/00000000-0000-0000-0000-000000000000/measurements/bulk",
         json={
             "measurements": [
                 {"measured_at": "2026-12-20T08:00:00Z", "value": 5.4},
@@ -257,8 +260,7 @@ async def test_bulk_ingestion_validates_body_before_checking_dataset(
     client: AsyncClient,
 ):
     response = await client.post(
-        "/api/v1/datasets/00000000-0000-0000-0000-000000000000"
-        "/measurements/bulk",
+        "/api/v1/datasets/00000000-0000-0000-0000-000000000000/measurements/bulk",
         json={"measurements": []},
     )
 

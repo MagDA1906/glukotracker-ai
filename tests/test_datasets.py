@@ -38,6 +38,7 @@ async def test_get_nonexistent_dataset(client: AsyncClient):
     assert response.status_code == 404
     assert response.json() == {"detail": "Dataset not found"}
 
+
 @pytest.mark.anyio
 async def test_create_dataset_with_empty_name(client: AsyncClient):
     response = await client.post(
@@ -46,6 +47,7 @@ async def test_create_dataset_with_empty_name(client: AsyncClient):
     )
 
     assert response.status_code == 422
+
 
 @pytest.mark.anyio
 async def test_get_dataset_with_invalid_uuid(client: AsyncClient):

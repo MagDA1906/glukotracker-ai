@@ -1,4 +1,3 @@
-
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -42,9 +41,7 @@ def calculate_time_in_range(
 
     for index, (measured_at, value) in enumerate(measurements):
         next_measured_at = (
-            measurements[index + 1][0]
-            if index + 1 < len(measurements)
-            else end
+            measurements[index + 1][0] if index + 1 < len(measurements) else end
         )
 
         interval_start = max(measured_at, start)
@@ -67,11 +64,7 @@ def calculate_time_in_range(
             in_range_duration += duration
 
     # Здесь отступ 4 пробела — на одном уровне с for.
-    valid_duration = (
-        in_range_duration
-        + below_range_duration
-        + above_range_duration
-    )
+    valid_duration = in_range_duration + below_range_duration + above_range_duration
 
     tir_percentage = (
         Decimal(in_range_duration.total_seconds())

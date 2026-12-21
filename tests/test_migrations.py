@@ -91,9 +91,7 @@ async def test_unique_moment_migration_fails_on_duplicates_and_keeps_them():
 
         table = GlucoseMeasurement.__table__
         rows = await connection.execute(
-            select(
-                table.c.id, table.c.dataset_id, table.c.measured_at, table.c.value
-            )
+            select(table.c.id, table.c.dataset_id, table.c.measured_at, table.c.value)
             .where(table.c.dataset_id == dataset_id)
             .order_by(table.c.value)
         )

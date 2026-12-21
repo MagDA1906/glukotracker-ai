@@ -138,9 +138,7 @@ async def test_overlapping_bulk_ingestion_stores_only_new_measurements(
     client: AsyncClient,
 ):
     dataset_id = await create_dataset(client)
-    first = await post_bulk(
-        client, dataset_id, item("2026-12-20T08:05:00Z", "5.7")
-    )
+    first = await post_bulk(client, dataset_id, item("2026-12-20T08:05:00Z", "5.7"))
 
     second = await post_bulk(
         client,
@@ -250,12 +248,8 @@ async def test_repeated_single_create_returns_stored_measurement(
 ):
     dataset_id = await create_dataset(client)
 
-    first = await post_single(
-        client, dataset_id, item("2026-12-20T08:00:00Z", "5.4")
-    )
-    second = await post_single(
-        client, dataset_id, item("2026-12-20T08:00:00Z", "5.40")
-    )
+    first = await post_single(client, dataset_id, item("2026-12-20T08:00:00Z", "5.4"))
+    second = await post_single(client, dataset_id, item("2026-12-20T08:00:00Z", "5.40"))
 
     assert first.status_code == 201
     assert second.status_code == 201
@@ -268,9 +262,7 @@ async def test_same_instant_in_another_time_zone_is_the_same_moment(
     client: AsyncClient,
 ):
     dataset_id = await create_dataset(client)
-    first = await post_single(
-        client, dataset_id, item("2026-12-20T08:00:00Z", "5.4")
-    )
+    first = await post_single(client, dataset_id, item("2026-12-20T08:00:00Z", "5.4"))
 
     repeat = await post_single(
         client, dataset_id, item("2026-12-20T11:00:00+03:00", "5.4")
