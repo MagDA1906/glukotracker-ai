@@ -1,7 +1,5 @@
 
 from collections.abc import Sequence
-from datetime import datetime
-from decimal import Decimal
 from uuid import UUID
 
 from app.models.glucose_measurement import GlucoseMeasurement
@@ -25,21 +23,19 @@ class GlucoseMeasurementService:
     async def create_measurement(
         self,
         dataset_id: UUID,
-        measured_at: datetime,
-        value: Decimal,
+        measurement: NewGlucoseMeasurement,
     ) -> GlucoseMeasurement:
         async with self.repository.session.begin():
             await self._ensure_dataset_exists(dataset_id)
 
-            measurement = await self.repository.create(
+            created = await self.repository.create(
                 dataset_id=dataset_id,
-                measured_at=measured_at,
-                value=value,
+                measurement=measurement,
             )
 
-        await self.repository.session.refresh(measurement)
+        await self.repository.session.refresh(created)
 
-        return measurement
+        return created
 
     async def create_measurements(
         self,

@@ -17,6 +17,17 @@ class NewGlucoseMeasurement:
     value: Decimal
 
 
+def _build_entity(
+    dataset_id: UUID,
+    measurement: NewGlucoseMeasurement,
+) -> GlucoseMeasurement:
+    return GlucoseMeasurement(
+        dataset_id=dataset_id,
+        measured_at=measurement.measured_at,
+        value=measurement.value,
+    )
+
+
 class GlucoseMeasurementRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -24,19 +35,14 @@ class GlucoseMeasurementRepository:
     async def create(
         self,
         dataset_id: UUID,
-        measured_at: datetime,
-        value: Decimal,
+        measurement: NewGlucoseMeasurement,
     ) -> GlucoseMeasurement:
-        measurement = GlucoseMeasurement(
-            dataset_id=dataset_id,
-            measured_at=measured_at,
-            value=value,
-        )
+        created = _build_entity(dataset_id, measurement)
 
-        self.session.add(measurement)
+        self.session.add(created)
         await self.session.flush()
 
-        return measurement
+        return created
 
     async def create_many(
         self,
@@ -44,11 +50,7 @@ class GlucoseMeasurementRepository:
         measurements: Sequence[NewGlucoseMeasurement],
     ) -> list[GlucoseMeasurement]:
         created = [
-            GlucoseMeasurement(
-                dataset_id=dataset_id,
-                measured_at=measurement.measured_at,
-                value=measurement.value,
-            )
+            _build_entity(dataset_id, measurement)
             for measurement in measurements
         ]
 
