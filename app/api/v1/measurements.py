@@ -2,16 +2,19 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_glucose_measurement_service
 from app.repositories.glucose_measurement import NewGlucoseMeasurement
 from app.schemas.glucose_measurement import (
+    BulkMeasurementConflictResponse,
     GlucoseMeasurementBulkCreate,
     GlucoseMeasurementBulkResponse,
     GlucoseMeasurementCreate,
     GlucoseMeasurementResponse,
+    MeasurementConflictResponse,
 )
-from app.services.errors import DatasetNotFoundError
+from app.services.errors import DatasetNotFoundError, MeasurementConflictError
 from app.services.glucose_measurements import GlucoseMeasurementService
 
 router = APIRouter(
@@ -29,10 +32,25 @@ def _to_new_measurement(
     )
 
 
+def _conflict_response(
+    error: MeasurementConflictError,
+    model: type[MeasurementConflictResponse | BulkMeasurementConflictResponse],
+) -> JSONResponse:
+    body = model.model_validate(
+        {"detail": str(error), "conflicts": error.conflicts},
+    )
+
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content=body.model_dump(mode="json"),
+    )
+
+
 @router.post(
     "",
     response_model=GlucoseMeasurementResponse,
     status_code=status.HTTP_201_CREATED,
+    responses={status.HTTP_409_CONFLICT: {"model": MeasurementConflictResponse}},
 )
 async def create_measurement(
     dataset_id: UUID,
@@ -51,6 +69,8 @@ async def create_measurement(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         ) from error
+    except MeasurementConflictError as error:
+        return _conflict_response(error, MeasurementConflictResponse)
 
     return measurement
 
@@ -59,6 +79,9 @@ async def create_measurement(
     "/bulk",
     response_model=GlucoseMeasurementBulkResponse,
     status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_409_CONFLICT: {"model": BulkMeasurementConflictResponse},
+    },
 )
 async def create_measurements_bulk(
     dataset_id: UUID,
@@ -80,6 +103,8 @@ async def create_measurements_bulk(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         ) from error
+    except MeasurementConflictError as error:
+        return _conflict_response(error, BulkMeasurementConflictResponse)
 
     return {"measurements": measurements}
 

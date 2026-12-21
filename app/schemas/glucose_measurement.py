@@ -33,3 +33,25 @@ class GlucoseMeasurementBulkCreate(BaseModel):
 
 class GlucoseMeasurementBulkResponse(BaseModel):
     measurements: list[GlucoseMeasurementResponse]
+
+
+class MeasurementConflictItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    measured_at: datetime
+    value: Decimal
+    existing_value: Decimal
+
+
+class BulkMeasurementConflictItem(MeasurementConflictItem):
+    index: int
+
+
+class MeasurementConflictResponse(BaseModel):
+    detail: str
+    conflicts: list[MeasurementConflictItem]
+
+
+class BulkMeasurementConflictResponse(BaseModel):
+    detail: str
+    conflicts: list[BulkMeasurementConflictItem]

@@ -8,7 +8,7 @@ Glucose analytics: collecting glucose measurements into datasets and computing a
 A named collection of **Glucose Measurements** that analytics are computed over.
 
 **Glucose Measurement**:
-A single blood glucose value in mmol/L taken at a specific moment, belonging to exactly one **Dataset**.
+A single blood glucose value in mmol/L taken at a specific moment, belonging to exactly one **Dataset**. A **Dataset** has at most one **Glucose Measurement** per moment; the same instant written in different time zones is one moment.
 _Avoid_: Reading, sample, point
 
 **Bulk Ingestion**:

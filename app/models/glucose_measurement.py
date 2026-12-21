@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, Uuid, func
+from sqlalchemy import DateTime, ForeignKey, Numeric, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -11,6 +11,13 @@ from app.database.base import Base
 
 class GlucoseMeasurement(Base):
     __tablename__ = "glucose_measurements"
+    __table_args__ = (
+        UniqueConstraint(
+            "dataset_id",
+            "measured_at",
+            name="uq_glucose_measurements_dataset_id_measured_at",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -22,7 +29,6 @@ class GlucoseMeasurement(Base):
         Uuid(as_uuid=True),
         ForeignKey("datasets.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
 
     measured_at: Mapped[datetime] = mapped_column(

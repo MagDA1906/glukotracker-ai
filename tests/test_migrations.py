@@ -1,0 +1,109 @@
+from collections.abc import Callable
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from psycopg.errors import UniqueViolation
+from sqlalchemy import Connection, insert, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.database.connection import engine
+from app.models.dataset import Dataset
+from app.models.glucose_measurement import GlucoseMeasurement
+
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+BEFORE_UNIQUE_MOMENT = "65a91eb8511a"
+UNIQUE_MOMENT = "3f8c1d5a7b92"
+
+DATABASE_STATE = text(
+    """
+    SELECT
+        (SELECT array_agg(version_num) FROM alembic_version),
+        (SELECT array_agg(indexdef ORDER BY indexname)
+         FROM pg_indexes WHERE schemaname = 'public'),
+        (SELECT array_agg(conname || ' ' || pg_get_constraintdef(oid)
+                          ORDER BY conname)
+         FROM pg_constraint WHERE connamespace = 'public'::regnamespace),
+        (SELECT array_agg(table_name || '.' || column_name || ' ' || data_type
+                          ORDER BY table_name, column_name)
+         FROM information_schema.columns WHERE table_schema = 'public'),
+        (SELECT count(*) FROM datasets),
+        (SELECT count(*) FROM glucose_measurements)
+    """
+)
+
+
+async def database_state() -> tuple[Any, ...]:
+    async with engine.connect() as connection:
+        return tuple((await connection.execute(DATABASE_STATE)).one())
+
+
+async def run_alembic(
+    connection: AsyncConnection,
+    alembic_command: Callable[[Config, str], None],
+    revision: str,
+) -> None:
+    def run(sync_connection: Connection) -> None:
+        config = Config()
+        config.set_main_option("script_location", str(MIGRATIONS))
+        config.attributes["connection"] = sync_connection
+        alembic_command(config, revision)
+
+    await connection.run_sync(run)
+
+
+@pytest.mark.anyio
+async def test_unique_moment_migration_fails_on_duplicates_and_keeps_them():
+    state_before = await database_state()
+    dataset_id = uuid4()
+    measured_at = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
+    duplicates = [
+        {
+            "id": uuid4(),
+            "dataset_id": dataset_id,
+            "measured_at": measured_at,
+            "value": value,
+        }
+        for value in (Decimal("5.40"), Decimal("5.90"))
+    ]
+
+    async with engine.connect() as connection:
+        transaction = await connection.begin()
+        transaction_id = await connection.scalar(text("SELECT pg_current_xact_id()"))
+
+        await run_alembic(connection, command.downgrade, BEFORE_UNIQUE_MOMENT)
+        await connection.execute(
+            insert(Dataset).values(id=dataset_id, name="Migration test")
+        )
+        await connection.execute(insert(GlucoseMeasurement), duplicates)
+
+        savepoint = await connection.begin_nested()
+        with pytest.raises(IntegrityError) as error:
+            await run_alembic(connection, command.upgrade, UNIQUE_MOMENT)
+        assert isinstance(error.value.orig, UniqueViolation)
+        await savepoint.rollback()
+
+        table = GlucoseMeasurement.__table__
+        rows = await connection.execute(
+            select(
+                table.c.id, table.c.dataset_id, table.c.measured_at, table.c.value
+            )
+            .where(table.c.dataset_id == dataset_id)
+            .order_by(table.c.value)
+        )
+        assert [dict(row) for row in rows.mappings()] == duplicates
+
+        # Alembic neither committed nor replaced the outer transaction.
+        assert transaction.is_active
+        assert transaction_id == await connection.scalar(
+            text("SELECT pg_current_xact_id()")
+        )
+        await transaction.rollback()
+
+    assert await database_state() == state_before
