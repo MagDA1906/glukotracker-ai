@@ -20,6 +20,15 @@ router = APIRouter(
 )
 
 
+def _to_new_measurement(
+    payload: GlucoseMeasurementCreate,
+) -> NewGlucoseMeasurement:
+    return NewGlucoseMeasurement(
+        measured_at=payload.measured_at,
+        value=payload.value,
+    )
+
+
 @router.post(
     "",
     response_model=GlucoseMeasurementResponse,
@@ -35,8 +44,7 @@ async def create_measurement(
     try:
         measurement = await service.create_measurement(
             dataset_id=dataset_id,
-            measured_at=payload.measured_at,
-            value=payload.value,
+            measurement=_to_new_measurement(payload),
         )
     except DatasetNotFoundError as error:
         raise HTTPException(
@@ -63,10 +71,7 @@ async def create_measurements_bulk(
         measurements = await service.create_measurements(
             dataset_id=dataset_id,
             measurements=[
-                NewGlucoseMeasurement(
-                    measured_at=item.measured_at,
-                    value=item.value,
-                )
+                _to_new_measurement(item)
                 for item in payload.measurements
             ],
         )

@@ -272,7 +272,7 @@ async def test_create_measurement_does_not_report_storage_failure_as_404(
 ):
     dataset_id = await _create_dataset(client)
 
-    async def fail(self, dataset_id, measured_at, value):
+    async def fail(self, dataset_id, measurement):
         raise ValueError("Simulated storage failure")
 
     monkeypatch.setattr(GlucoseMeasurementRepository, "create", fail)
