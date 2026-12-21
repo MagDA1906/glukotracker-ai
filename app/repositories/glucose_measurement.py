@@ -1,4 +1,3 @@
-
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -43,22 +42,19 @@ class GlucoseMeasurementRepository:
         already taken by another value.
         """
         ids = [uuid4() for _ in measurements]
-        new = (
-            values(
-                column("position", Integer),
-                column("id", GlucoseMeasurement.id.type),
-                column("measured_at", GlucoseMeasurement.measured_at.type),
-                column("value", GlucoseMeasurement.value.type),
-                name="new",
-            )
-            .data(
-                [
-                    (position, id_, measurement.measured_at, measurement.value)
-                    for position, (id_, measurement) in enumerate(
-                        zip(ids, measurements, strict=True)
-                    )
-                ]
-            )
+        new = values(
+            column("position", Integer),
+            column("id", GlucoseMeasurement.id.type),
+            column("measured_at", GlucoseMeasurement.measured_at.type),
+            column("value", GlucoseMeasurement.value.type),
+            name="new",
+        ).data(
+            [
+                (position, id_, measurement.measured_at, measurement.value)
+                for position, (id_, measurement) in enumerate(
+                    zip(ids, measurements, strict=True)
+                )
+            ]
         )
 
         # Inserting in one global order keeps overlapping requests from

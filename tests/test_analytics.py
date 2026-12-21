@@ -268,9 +268,7 @@ async def test_get_time_in_range_with_invalid_bounds(client):
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"] == (
-        "Lower bound must be less than upper bound"
-    )
+    assert response.json()["detail"] == ("Lower bound must be less than upper bound")
 
 
 @pytest.mark.anyio

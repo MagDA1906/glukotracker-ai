@@ -59,17 +59,14 @@ class AnalyticsService:
         if dataset is None:
             raise DatasetNotFoundError
 
-        measurements = (
-            await self.repository.get_measurements_for_time_in_range(
-                dataset_id=dataset_id,
-                start=start,
-                end=end,
-            )
+        measurements = await self.repository.get_measurements_for_time_in_range(
+            dataset_id=dataset_id,
+            start=start,
+            end=end,
         )
 
         values = [
-            (measurement.measured_at, measurement.value)
-            for measurement in measurements
+            (measurement.measured_at, measurement.value) for measurement in measurements
         ]
 
         return calculate_time_in_range(
