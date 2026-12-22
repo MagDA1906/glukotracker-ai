@@ -39,7 +39,7 @@ Analytics is organized as a separate service module.
 
 1. The API router receives an analytics request.
 2. The router validates request parameters and resolves the AnalyticsService dependency.
-3. AnalyticsService verifies that the requested Dataset exists.
+3. AnalyticsService verifies that the requested Dataset exists, using the check shared by all services (`get_existing_dataset` in `app/services/datasets.py`).
 4. The service retrieves the required glucose measurements through repositories.
 5. Pure calculation functions process the measurement data.
 6. The API returns the result using the corresponding response schema.

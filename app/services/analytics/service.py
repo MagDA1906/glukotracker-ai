@@ -12,7 +12,7 @@ from app.services.analytics.time_in_range import (
     TimeInRangeStatistics,
     calculate_time_in_range,
 )
-from app.services.errors import DatasetNotFoundError
+from app.services.datasets import get_existing_dataset
 
 
 class AnalyticsService:
@@ -30,10 +30,7 @@ class AnalyticsService:
         start: datetime,
         end: datetime,
     ) -> GlucoseStatistics:
-        dataset = await self.dataset_repository.get_by_id(dataset_id)
-
-        if dataset is None:
-            raise DatasetNotFoundError
+        await get_existing_dataset(self.dataset_repository, dataset_id)
 
         measurements = await self.repository.get_values(
             dataset_id=dataset_id,
@@ -54,10 +51,7 @@ class AnalyticsService:
         upper_bound: Decimal,
         max_gap: timedelta = timedelta(minutes=15),
     ) -> TimeInRangeStatistics:
-        dataset = await self.dataset_repository.get_by_id(dataset_id)
-
-        if dataset is None:
-            raise DatasetNotFoundError
+        await get_existing_dataset(self.dataset_repository, dataset_id)
 
         measurements = await self.repository.get_measurements_for_time_in_range(
             dataset_id=dataset_id,
