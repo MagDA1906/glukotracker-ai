@@ -81,9 +81,10 @@ Every Dataset must have an owner. Datasets created before users existed have non
 
 A plain `alembic upgrade head` does not work here. It stops with the number of Datasets without an owner and applies nothing, not even the first migration. Follow these steps instead. An empty database does not need them.
 
-1. Update the code, set `JWT_SECRET` (see [Setup](#setup)) and apply the first migration by its id:
+1. Update the code, set `JWT_SECRET` (see [Setup](#setup)), install the new dependencies and apply the first migration by its id:
 
    ```bash
+   pip install -e ".[dev]"
    alembic upgrade 8b2e6f4c1d90
    ```
 
