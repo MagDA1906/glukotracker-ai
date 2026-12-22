@@ -13,8 +13,15 @@ from pydantic import (
 )
 
 
-def _strip(value: object) -> object:
-    return value.strip() if isinstance(value, str) else value
+def _to_plain_address(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+
+    # EmailStr would accept "Name <address>" and silently drop the name.
+    if "<" in value:
+        raise ValueError("Email must be an address without a display name")
+
+    return value.strip()
 
 
 def _require_valid_unicode(password: SecretStr) -> SecretStr:
@@ -27,7 +34,9 @@ def _require_valid_unicode(password: SecretStr) -> SecretStr:
 
 
 # One form for every spelling, so that a person has one User per address.
-Email = Annotated[EmailStr, BeforeValidator(_strip), AfterValidator(str.lower)]
+Email = Annotated[
+    EmailStr, BeforeValidator(_to_plain_address), AfterValidator(str.lower)
+]
 
 # Hashing needs the UTF-8 form, which an unpaired surrogate does not have.
 Password = Annotated[SecretStr, AfterValidator(_require_valid_unicode)]

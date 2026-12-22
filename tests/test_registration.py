@@ -50,7 +50,10 @@ async def test_taken_email_is_a_conflict(client: AsyncClient, taken_as: str):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("email", ["", "ada", "ada@", "@example.com", "a b@c.com", 5])
+@pytest.mark.parametrize(
+    "email",
+    ["", "ada", "ada@", "@example.com", "a b@c.com", "Ada <ada@example.com>", 5],
+)
 async def test_malformed_email_is_rejected(client: AsyncClient, email: object):
     response = await client.post(REGISTER, json={"email": email, "password": PASSWORD})
 
