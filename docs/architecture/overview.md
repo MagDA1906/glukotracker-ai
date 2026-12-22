@@ -177,7 +177,7 @@ The integration test fixture uses a transaction that is rolled back after each t
 
 - Concurrency tests need two real connections. They commit, and delete their own rows afterwards.
 - Migration tests run Alembic on their own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
-- The test of the `ON DELETE RESTRICT` rule works on a database session directly and never commits.
+- The tests of the `ON DELETE RESTRICT` rule and of the failed User lookup work on their own database session and never commit.
 
 ### Continuous Integration
 

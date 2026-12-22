@@ -10,14 +10,13 @@ from uuid import uuid4
 
 import pytest
 from argon2 import PasswordHasher
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.connection import engine
-from app.main import app
 from app.models.user import User
 from tests.locks import wait_until_blocked_by
+from tests.users import api_client
 
 # The surrounding spaces must survive: a password is stored as typed.
 PASSWORDS = ["  first password  ", "  second password  "]
@@ -37,10 +36,7 @@ async def email() -> AsyncGenerator[str, None]:
 @pytest.mark.anyio
 async def test_simultaneous_registrations_create_one_user(email: str):
     async with (
-        AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url="http://test",
-        ) as client,
+        api_client() as client,
         asyncio.timeout(20),
         AsyncSession(engine) as blocker,
         asyncio.TaskGroup() as tasks,
