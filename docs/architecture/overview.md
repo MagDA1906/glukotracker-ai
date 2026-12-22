@@ -131,3 +131,11 @@ The integration test fixture uses a transaction that is rolled back after each t
 
 - Concurrency tests need two real connections. They commit, and delete their own Dataset afterwards.
 - The migration test runs Alembic on its own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
+
+### Continuous Integration
+
+GitHub Actions runs linting, the format check, type checks, migrations and all tests in one job, on every Pull Request and on every push to `main`.
+
+- PostgreSQL 17 runs as a service container with only the `glukotracker_test` database. Its password is a throwaway value, so no secrets are needed.
+- Migrations are applied before the tests, because the fixtures do not create the schema. `alembic check` then fails if the models and migrations differ.
+- The job fails if Docker Compose is missing, because the Compose tests would otherwise be skipped silently.

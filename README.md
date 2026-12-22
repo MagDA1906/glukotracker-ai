@@ -41,10 +41,13 @@ Requires Python 3.12+ and Docker with Compose.
 uvicorn app.main:app --reload   # start the API
 pytest -v                       # run tests, always against glukotracker_test
 ruff check .                    # lint
+ruff format --check .           # check formatting
 mypy app tests                  # type-check
 ```
 
 The Docker Compose tests are skipped if the Docker CLI is not installed.
+
+GitHub Actions runs these checks on every Pull Request and on every push to `main`. It also applies the migrations to an empty test database and runs `alembic check`, which fails if a model changed without a migration.
 
 ## Existing database volumes
 
