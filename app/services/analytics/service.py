@@ -12,7 +12,7 @@ from app.services.analytics.time_in_range import (
     TimeInRangeStatistics,
     calculate_time_in_range,
 )
-from app.services.datasets import get_existing_dataset
+from app.services.datasets import get_owned_dataset
 
 
 class AnalyticsService:
@@ -26,11 +26,17 @@ class AnalyticsService:
 
     async def get_statistics(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
         start: datetime,
         end: datetime,
     ) -> GlucoseStatistics:
-        await get_existing_dataset(self.dataset_repository, dataset_id)
+        await get_owned_dataset(
+            self.dataset_repository,
+            dataset_id=dataset_id,
+            user_id=user_id,
+        )
 
         measurements = await self.repository.get_values(
             dataset_id=dataset_id,
@@ -44,14 +50,20 @@ class AnalyticsService:
 
     async def get_time_in_range(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
         start: datetime,
         end: datetime,
         lower_bound: Decimal,
         upper_bound: Decimal,
         max_gap: timedelta = timedelta(minutes=15),
     ) -> TimeInRangeStatistics:
-        await get_existing_dataset(self.dataset_repository, dataset_id)
+        await get_owned_dataset(
+            self.dataset_repository,
+            dataset_id=dataset_id,
+            user_id=user_id,
+        )
 
         measurements = await self.repository.get_measurements_for_time_in_range(
             dataset_id=dataset_id,

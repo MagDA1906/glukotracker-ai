@@ -7,7 +7,7 @@ from app.repositories.glucose_measurement import (
     GlucoseMeasurementRepository,
     NewGlucoseMeasurement,
 )
-from app.services.datasets import get_existing_dataset
+from app.services.datasets import get_owned_dataset
 from app.services.errors import (
     MeasurementConflict,
     MeasurementConflictError,
@@ -25,11 +25,17 @@ class GlucoseMeasurementService:
 
     async def create_measurement(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
         measurement: NewGlucoseMeasurement,
     ) -> GlucoseMeasurement:
         async with self.repository.session.begin():
-            await get_existing_dataset(self.dataset_repository, dataset_id)
+            await get_owned_dataset(
+                self.dataset_repository,
+                dataset_id=dataset_id,
+                user_id=user_id,
+            )
 
             stored = await self.repository.create(
                 dataset_id=dataset_id,
@@ -41,13 +47,19 @@ class GlucoseMeasurementService:
 
     async def create_measurements(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
         measurements: Sequence[NewGlucoseMeasurement],
     ) -> list[GlucoseMeasurement]:
         # Single transaction boundary for the whole batch: the Dataset check,
         # every insert and the conflict check commit or roll back together.
         async with self.repository.session.begin():
-            await get_existing_dataset(self.dataset_repository, dataset_id)
+            await get_owned_dataset(
+                self.dataset_repository,
+                dataset_id=dataset_id,
+                user_id=user_id,
+            )
 
             stored = await self.repository.create_many(
                 dataset_id=dataset_id,
@@ -59,9 +71,15 @@ class GlucoseMeasurementService:
 
     async def get_measurements(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
     ) -> list[GlucoseMeasurement]:
-        await get_existing_dataset(self.dataset_repository, dataset_id)
+        await get_owned_dataset(
+            self.dataset_repository,
+            dataset_id=dataset_id,
+            user_id=user_id,
+        )
 
         return await self.repository.get_by_dataset(dataset_id)
 

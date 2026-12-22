@@ -39,7 +39,7 @@ Analytics is organized as a separate service module.
 
 1. The API router receives an analytics request.
 2. The router validates request parameters and resolves the AnalyticsService dependency.
-3. AnalyticsService verifies that the requested Dataset exists, using the check shared by all services (`get_existing_dataset` in `app/services/datasets.py`).
+3. AnalyticsService verifies that the requested Dataset belongs to the current User, using the [check shared by all services](#dataset-ownership).
 4. The service retrieves the required glucose measurements through repositories.
 5. Pure calculation functions process the measurement data.
 6. The API returns the result using the corresponding response schema.
@@ -71,7 +71,7 @@ The default `max_gap` is 15 minutes.
 - The request body is `{"measurements": [...]}`; each item uses the same validation rules as the single-measurement endpoint (`GlucoseMeasurementCreate`).
 - The list must contain between 1 and 2000 items. 2000 covers one day of one-minute CGM measurements (1440) with margin; clients with a larger backlog split it into several requests, each of which is atomic on its own.
 - The response is `201` with `{"measurements": [...]}` of `GlucoseMeasurementResponse`, in request order.
-- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for an unknown Dataset returns `422`.
+- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown or another User's Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for such a Dataset returns `422`.
 - Repeated and conflicting measurements follow the rule below, as in the single-measurement endpoint.
 
 ### One Measurement per Moment
@@ -93,7 +93,7 @@ The unique constraint on `(dataset_id, measured_at)` guarantees the rule for con
 
 ## 6. Users and Authentication
 
-A User is a registered person who owns Datasets. `datasets.user_id` references the owner. It is still optional and the API does not use it yet: every authenticated User can access every Dataset. See [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) for how existing Datasets get an owner. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
+A User is a registered person who owns Datasets. `datasets.user_id` references the owner. It is still optional in the database, because Datasets created before Users have no owner. See [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) for how existing Datasets get an owner. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
 
 ### Registration
 
@@ -127,6 +127,15 @@ The unique constraint on `email` decides who gets an address. The User is insert
 - Every token problem, including a User who no longer exists, gives the same `401` with `{"detail": "Not authenticated"}` and `WWW-Authenticate: Bearer`.
 - `get_current_user` reads the User in its own short transaction. It ends before the service starts, because services open their own transaction on the same session.
 
+### Dataset Ownership
+
+Only its owner can access a Dataset, its measurements and its analytics.
+
+- The owner of a new Dataset is always the authenticated User. The endpoint passes the User's id to the service as a separate argument. A `user_id` in the request body is ignored, like any other unknown field, and ownership sent by a client is never trusted.
+- Every service that works with an existing Dataset calls `get_owned_dataset` in `app/services/datasets.py`. It looks the Dataset up by id and owner together. New features must use it too.
+- Another User's Dataset, a Dataset without an owner and an unknown one give the same `404` with `{"detail": "Dataset not found"}`, so the response does not reveal that a Dataset exists.
+- `DatasetResponse` does not include the owner: it is always the caller.
+
 ### Error Order
 
 Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a body that is not valid JSON: FastAPI parses it first, so it gives `422` even without a token.
@@ -159,7 +168,7 @@ Development and automated tests use separate databases:
 
 - The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
 - Repositories add and flush, or execute statements; they never commit or begin transactions.
-- All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
+- All reads that a write depends on (e.g. the Dataset ownership check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
 - Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
 
 ## 8. Testing
