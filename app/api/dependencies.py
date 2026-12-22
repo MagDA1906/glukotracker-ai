@@ -7,8 +7,10 @@ from app.repositories.glucose_measurement import (
     GlucoseMeasurementRepository,
 )
 from app.repositories.analytics import AnalyticsRepository
+from app.repositories.user import UserRepository
 
 from app.services.analytics.service import AnalyticsService
+from app.services.auth import AuthService
 from app.services.datasets import DatasetService
 from app.services.glucose_measurements import GlucoseMeasurementService
 
@@ -61,3 +63,15 @@ def get_analytics_service(
         repository=repository,
         dataset_repository=dataset_repository,
     )
+
+
+def get_user_repository(
+    session: AsyncSession = Depends(get_session),
+) -> UserRepository:
+    return UserRepository(session)
+
+
+def get_auth_service(
+    repository: UserRepository = Depends(get_user_repository),
+) -> AuthService:
+    return AuthService(repository)

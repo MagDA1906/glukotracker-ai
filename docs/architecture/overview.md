@@ -91,7 +91,26 @@ The unique constraint on `(dataset_id, measured_at)` guarantees the rule for con
 - `value` is serialized as a decimal string (e.g. `"5.40"`), not a JSON number.
 - `created_at` includes fractional seconds; ISO 8601 parsers must accept them (e.g. `ISO8601DateFormatter` with `.withFractionalSeconds` on iOS).
 
-## 6. Database
+## 6. Users and Registration
+
+A User is a registered person who owns Datasets. `datasets.user_id` references the owner. It is still optional and the API does not use it yet: Dataset endpoints work without authentication. See [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) for how existing Datasets get an owner. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
+
+`POST /api/v1/auth/register` accepts `{"email", "password"}` and returns `201` with `id`, `email` and `created_at`.
+
+- Email: surrounding whitespace is removed, the format is validated and the whole address is lowercased.
+- Password: 12 to 128 characters, no composition rules, never trimmed or changed.
+- Errors: invalid body → `422`; taken email → `409` with `{"detail": "Email is already registered"}`.
+- Validation errors of the authentication endpoints omit `input`, which FastAPI includes by default, because it can contain the password.
+
+The unique constraint on `email` decides who gets an address. The User is inserted with `INSERT … ON CONFLICT DO NOTHING`, so simultaneous registrations give one `201` and one `409`.
+
+### Password Storage
+
+- Only an Argon2id hash is stored, made by `argon2-cffi` with its default parameters. The hash contains its own salt and parameters.
+- Hashing runs in a worker thread, so it does not block the event loop.
+- Hashing finishes before the transaction starts, so no database transaction is open meanwhile.
+
+## 7. Database
 
 PostgreSQL is used as the persistent storage layer.
 
@@ -118,7 +137,7 @@ Development and automated tests use separate databases:
 - All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
 - Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
 
-## 7. Testing
+## 8. Testing
 
 The project has two main test levels:
 
@@ -127,10 +146,11 @@ The project has two main test levels:
 
 Configuration tests complement them: connection settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
 
-The integration test fixture uses a transaction that is rolled back after each test. Two kinds of tests do not use it:
+The integration test fixture uses a transaction that is rolled back after each test. Some tests do not use it:
 
-- Concurrency tests need two real connections. They commit, and delete their own Dataset afterwards.
-- The migration test runs Alembic on its own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
+- Concurrency tests need two real connections. They commit, and delete their own rows afterwards.
+- Migration tests run Alembic on their own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
+- The test of the `ON DELETE RESTRICT` rule works on a database session directly and never commits.
 
 ### Continuous Integration
 

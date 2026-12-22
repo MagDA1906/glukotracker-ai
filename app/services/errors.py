@@ -9,6 +9,11 @@ class DatasetNotFoundError(Exception):
         super().__init__("Dataset not found")
 
 
+class EmailAlreadyRegisteredError(Exception):
+    def __init__(self) -> None:
+        super().__init__("Email is already registered")
+
+
 @dataclass(frozen=True)
 class MeasurementConflict:
     index: int

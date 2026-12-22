@@ -20,6 +20,7 @@ from app.models.glucose_measurement import GlucoseMeasurement
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 BEFORE_UNIQUE_MOMENT = "65a91eb8511a"
 UNIQUE_MOMENT = "3f8c1d5a7b92"
+USERS_AND_OPTIONAL_OWNER = "8b2e6f4c1d90"
 
 DATABASE_STATE = text(
     """
@@ -102,6 +103,57 @@ async def test_unique_moment_migration_fails_on_duplicates_and_keeps_them():
         assert transaction_id == await connection.scalar(
             text("SELECT pg_current_xact_id()")
         )
+        await transaction.rollback()
+
+    assert await database_state() == state_before
+
+
+@pytest.mark.anyio
+async def test_users_migration_keeps_datasets_and_measurements():
+    state_before = await database_state()
+    dataset = {"id": uuid4(), "name": "Migration test"}
+    measurement = {
+        "id": uuid4(),
+        "dataset_id": dataset["id"],
+        "measured_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+        "value": Decimal("5.40"),
+    }
+    datasets = Dataset.__table__
+    measurements = GlucoseMeasurement.__table__
+
+    async with engine.connect() as connection:
+        transaction = await connection.begin()
+
+        async def assert_rows_are_kept() -> None:
+            stored_dataset = await connection.execute(
+                select(datasets.c.id, datasets.c.name).where(
+                    datasets.c.id == dataset["id"]
+                )
+            )
+            assert dict(stored_dataset.mappings().one()) == dataset
+
+            stored_measurement = await connection.execute(
+                select(*(measurements.c[name] for name in measurement)).where(
+                    measurements.c.dataset_id == dataset["id"]
+                )
+            )
+            assert dict(stored_measurement.mappings().one()) == measurement
+
+        await run_alembic(connection, command.downgrade, UNIQUE_MOMENT)
+        await connection.execute(insert(Dataset).values(**dataset))
+        await connection.execute(insert(GlucoseMeasurement).values(**measurement))
+
+        await run_alembic(connection, command.upgrade, USERS_AND_OPTIONAL_OWNER)
+        await assert_rows_are_kept()
+        owner = await connection.execute(
+            text("SELECT user_id FROM datasets WHERE id = :id"), {"id": dataset["id"]}
+        )
+        assert owner.scalar_one() is None
+
+        await run_alembic(connection, command.downgrade, UNIQUE_MOMENT)
+        await assert_rows_are_kept()
+        assert await connection.scalar(text("SELECT to_regclass('users')")) is None
+
         await transaction.rollback()
 
     assert await database_state() == state_before

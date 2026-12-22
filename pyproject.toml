@@ -11,6 +11,8 @@ dependencies = [
     "psycopg[binary]",
     "alembic",
     "python-dotenv",
+    "argon2-cffi",
+    "email-validator",
 ]
 
 [project.optional-dependencies]

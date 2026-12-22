@@ -9,6 +9,7 @@ from app.database.base import Base
 from app.database.connection import DATABASE_URL, engine
 import app.models.dataset  # noqa: F401
 import app.models.glucose_measurement
+import app.models.user
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

@@ -12,13 +12,14 @@ from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.connection import engine
 from app.main import app
 from app.models.dataset import Dataset
 from app.models.glucose_measurement import GlucoseMeasurement
+from tests.locks import wait_until_blocked_by
 
 MOMENT = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
 
@@ -37,19 +38,6 @@ async def committed_dataset_id() -> AsyncGenerator[UUID, None]:
     finally:
         async with AsyncSession(engine) as session, session.begin():
             await session.execute(delete(Dataset).where(Dataset.id == dataset_id))
-
-
-async def wait_until_blocked_by(pid: int) -> None:
-    async with asyncio.timeout(10), engine.connect() as connection:
-        while not await connection.scalar(
-            text(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity"
-                " WHERE :pid = ANY (pg_blocking_pids(pid)))"
-            ),
-            {"pid": pid},
-        ):
-            await connection.rollback()
-            await asyncio.sleep(0.01)
 
 
 async def post_while_moment_is_being_stored(
