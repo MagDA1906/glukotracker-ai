@@ -14,12 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from app.api.config import JWT_SECRET
 from app.api.dependencies import get_current_user
 from app.database.connection import engine
-from app.main import app
 from app.models.dataset import Dataset
 from app.models.user import User
 from app.repositories.user import UserRepository
 from app.services.auth import AuthService
 from app.services.tokens import AccessTokens
+from tests.operations import api_operations
 from tests.users import api_client, authorization, insert_user
 
 DATASETS = "/api/v1/datasets"
@@ -31,14 +31,6 @@ PUBLIC_OPERATIONS = {
     ("get", "/health"),
     ("get", "/health/db"),
 }
-
-
-def operations() -> set[tuple[str, str]]:
-    return {
-        (method, path)
-        for path, methods in app.openapi()["paths"].items()
-        for method in methods
-    }
 
 
 def assert_not_authenticated(response: Response) -> None:
@@ -64,7 +56,7 @@ def sign(payload: dict[str, Any], *, algorithm: str = "HS256") -> str:
 async def test_every_operation_outside_the_public_list_requires_a_token(
     anonymous_client: AsyncClient,
 ):
-    protected = operations() - PUBLIC_OPERATIONS
+    protected = api_operations() - PUBLIC_OPERATIONS
     assert protected
 
     for method, path in sorted(protected):
@@ -78,7 +70,7 @@ async def test_every_operation_outside_the_public_list_requires_a_token(
 async def test_public_operations_and_documentation_need_no_token(
     anonymous_client: AsyncClient,
 ):
-    assert operations() >= PUBLIC_OPERATIONS
+    assert api_operations() >= PUBLIC_OPERATIONS
 
     for path in ("/health", "/health/db", "/docs", "/redoc", "/openapi.json"):
         assert (await anonymous_client.get(path)).status_code == 200

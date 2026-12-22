@@ -11,6 +11,7 @@ from app.services.analytics.statistics import (
 from app.services.analytics.time_in_range import (
     TimeInRangeStatistics,
     calculate_time_in_range,
+    validate_time_in_range_parameters,
 )
 from app.services.datasets import get_owned_dataset
 
@@ -59,6 +60,15 @@ class AnalyticsService:
         upper_bound: Decimal,
         max_gap: timedelta = timedelta(minutes=15),
     ) -> TimeInRangeStatistics:
+        # Invalid parameters are reported before a missing Dataset.
+        validate_time_in_range_parameters(
+            start=start,
+            end=end,
+            lower_bound=lower_bound,
+            upper_bound=upper_bound,
+            max_gap=max_gap,
+        )
+
         await get_owned_dataset(
             self.dataset_repository,
             dataset_id=dataset_id,

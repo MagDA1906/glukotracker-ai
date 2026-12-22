@@ -6,8 +6,8 @@ from httpx import AsyncClient, Response
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.main import app
 from app.models.dataset import Dataset
+from tests.operations import api_operations
 from tests.users import api_client, insert_user
 
 DATASETS = "/api/v1/datasets"
@@ -56,10 +56,7 @@ def assert_dataset_not_found(response: Response) -> None:
 
 def test_every_operation_on_a_dataset_is_covered_here():
     operations = {
-        (method, path)
-        for path, methods in app.openapi()["paths"].items()
-        for method in methods
-        if "{dataset_id}" in path
+        (method, path) for method, path in api_operations() if "{dataset_id}" in path
     }
 
     assert operations == set(REQUESTS)
@@ -140,3 +137,25 @@ async def test_ownership_is_checked_after_fields_and_before_conflicts(
     assert (await other_client.post(url, json=invalid)).status_code == 422
     assert_dataset_not_found(await other_client.post(url, json=valid))
     assert (await client.post(url, json=valid)).status_code == 409
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("path", "invalid"),
+    [
+        ("statistics", {"start": PERIOD["end"], "end": PERIOD["start"]}),
+        ("time-in-range", {"start": PERIOD["end"], "end": PERIOD["start"]}),
+        ("time-in-range", {"lower_bound": "10.0", "upper_bound": "3.9"}),
+    ],
+)
+async def test_analytics_parameters_are_checked_before_ownership(
+    client: AsyncClient, other_client: AsyncClient, path: str, invalid: dict[str, str]
+):
+    dataset_id = await create_dataset_with_measurement(client)
+    params = PERIOD | {"lower_bound": "3.9", "upper_bound": "10.0"} | invalid
+
+    for reader in (client, other_client):
+        response = await reader.get(
+            f"{DATASETS}/{dataset_id}/analytics/{path}", params=params
+        )
+        assert response.status_code == 422

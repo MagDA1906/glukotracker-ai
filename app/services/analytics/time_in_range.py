@@ -12,14 +12,14 @@ class TimeInRangeStatistics:
     tir_percentage: Decimal | None
 
 
-def calculate_time_in_range(
-    measurements: list[tuple[datetime, Decimal]],
+def validate_time_in_range_parameters(
+    *,
     start: datetime,
     end: datetime,
     lower_bound: Decimal,
     upper_bound: Decimal,
-    max_gap: timedelta = timedelta(minutes=15),
-) -> TimeInRangeStatistics:
+    max_gap: timedelta,
+) -> None:
     if start >= end:
         raise ValueError("Start must be earlier than end")
 
@@ -28,6 +28,23 @@ def calculate_time_in_range(
 
     if max_gap <= timedelta(0):
         raise ValueError("Max gap must be positive")
+
+
+def calculate_time_in_range(
+    measurements: list[tuple[datetime, Decimal]],
+    start: datetime,
+    end: datetime,
+    lower_bound: Decimal,
+    upper_bound: Decimal,
+    max_gap: timedelta = timedelta(minutes=15),
+) -> TimeInRangeStatistics:
+    validate_time_in_range_parameters(
+        start=start,
+        end=end,
+        lower_bound=lower_bound,
+        upper_bound=upper_bound,
+        max_gap=max_gap,
+    )
 
     measurements = sorted(measurements, key=lambda item: item[0])
 
