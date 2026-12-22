@@ -16,13 +16,14 @@ class Dataset(Base):
         default=uuid4,
     )
 
-    user_id: Mapped[UUID | None] = mapped_column(
+    user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey(
             "users.id",
             name="fk_datasets_user_id_users",
             ondelete="RESTRICT",
         ),
+        nullable=False,
         index=True,
     )
 

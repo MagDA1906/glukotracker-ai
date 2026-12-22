@@ -93,7 +93,7 @@ The unique constraint on `(dataset_id, measured_at)` guarantees the rule for con
 
 ## 6. Users and Authentication
 
-A User is a registered person who owns Datasets. `datasets.user_id` references the owner. It is still optional in the database, because Datasets created before Users have no owner. See [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) for how existing Datasets get an owner. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
+A User is a registered person who owns Datasets. `datasets.user_id` references the owner and is `NOT NULL`, so the database guarantees that every Dataset has one. The migration that adds this constraint fails while a Dataset has no owner; [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) explains why, and the [README](../../README.md#upgrading-a-database-with-existing-datasets) describes the upgrade. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
 
 ### Registration
 
@@ -133,7 +133,7 @@ Only its owner can access a Dataset, its measurements and its analytics.
 
 - The owner of a new Dataset is always the authenticated User. The endpoint passes the User's id to the service as a separate argument. A `user_id` in the request body is ignored, like any other unknown field, and ownership sent by a client is never trusted.
 - Every service that works with an existing Dataset calls `get_owned_dataset` in `app/services/datasets.py`. It looks the Dataset up by id and owner together. New features must use it too.
-- Another User's Dataset, a Dataset without an owner and an unknown one give the same `404` with `{"detail": "Dataset not found"}`, so the response does not reveal that a Dataset exists.
+- Another User's Dataset and an unknown one give the same `404` with `{"detail": "Dataset not found"}`, so the response does not reveal that a Dataset exists. The same applies to a Dataset without an owner, which can exist only during the upgrade.
 - `DatasetResponse` does not include the owner: it is always the caller.
 
 ### Error Order
@@ -185,7 +185,7 @@ The `client` fixture is authenticated as a User, `other_client` as another one, 
 The integration test fixture uses a transaction that is rolled back after each test. Some tests do not use it:
 
 - Concurrency tests need two real connections. They commit, and delete their own rows afterwards.
-- Migration tests run Alembic on their own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
+- Migration tests run Alembic on their own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`. They check that existing rows survive, that the mandatory owner is refused while a Dataset has none, and that an empty database upgrades to head in one step.
 - The tests of the `ON DELETE RESTRICT` rule and of the failed User lookup work on their own database session and never commit.
 
 ### Continuous Integration

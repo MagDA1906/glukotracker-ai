@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.models.dataset import Dataset
@@ -88,6 +88,11 @@ async def test_another_users_dataset_looks_like_an_unknown_one(
 async def test_dataset_without_an_owner_is_not_found(
     connection: AsyncConnection, client: AsyncClient, operation: tuple[str, str]
 ):
+    # Datasets without an owner exist only between the two revisions that
+    # introduce ownership. The schema change is rolled back with the test.
+    await connection.execute(
+        text("ALTER TABLE datasets ALTER COLUMN user_id DROP NOT NULL")
+    )
     dataset_id = uuid4()
     await connection.execute(insert(Dataset).values(id=dataset_id, name="Old"))
 
