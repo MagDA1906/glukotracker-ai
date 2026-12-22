@@ -66,11 +66,32 @@ ruff check .
 
 - Follow the existing architecture and coding conventions.
 - Write or update tests for behavior changes.
-- Run relevant tests and Ruff after implementation.
+- Run relevant tests during implementation and all Quality Gates before completion.
 - Do not introduce dependencies without a clear reason.
 - Never expose credentials or secrets in source code, logs, or documentation.
 - Inspect Git status before modifying files.
 - Preserve all existing user changes.
+
+## Quality Gates
+
+Run all checks before committing completed work and before creating a Pull Request:
+
+```bash
+ruff check .
+ruff format --check .
+mypy app tests
+DB_NAME=glukotracker_test alembic upgrade head
+DB_NAME=glukotracker_test alembic check
+docker compose version
+pytest -v
+```
+
+- PostgreSQL must be running for the Alembic and pytest commands.
+- CI runs the same checks on every Pull Request and on every push to `main`.
+- Work is complete only when all checks pass locally and in CI.
+- Do not skip, weaken or delete tests, and do not add `noqa` or `type: ignore`, only to make a check pass.
+- If a check cannot be run or fails for an unrelated reason, report it to the user.
+- Ruff and mypy versions are pinned in `pyproject.toml`. Change them only as a separate task.
 
 ## Git Rules
 
