@@ -2,12 +2,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.dependencies import get_dataset_service
+from app.api.dependencies import get_current_user, get_dataset_service
 from app.schemas.dataset import DatasetCreate, DatasetResponse
 from app.services.datasets import DatasetService
 from app.services.errors import DatasetNotFoundError
 
-router = APIRouter(prefix="/datasets", tags=["Datasets"])
+router = APIRouter(
+    prefix="/datasets",
+    tags=["Datasets"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 @router.post(

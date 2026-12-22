@@ -1,18 +1,22 @@
 import os
+import secrets
 from collections.abc import AsyncGenerator
 
 from tests.database_guard import TEST_DATABASE, ensure_test_database
 
 # The engine is created at import time, so this must run before importing it.
 os.environ["DB_NAME"] = TEST_DATABASE
+# The API reads its secret at import time too. This one replaces any real secret.
+os.environ["JWT_SECRET"] = secrets.token_urlsafe(64)
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.database.connection import engine
 from app.database.session import get_session
 from app.main import app
+from tests.users import api_client, insert_user
 
 ensure_test_database(engine.url)
 
@@ -23,7 +27,8 @@ def anyio_backend():
 
 
 @pytest.fixture
-async def client() -> AsyncGenerator[AsyncClient, None]:
+async def connection() -> AsyncGenerator[AsyncConnection, None]:
+    """The connection behind every client of a test, rolled back afterwards."""
     async with engine.connect() as connection:
         transaction = await connection.begin()
 
@@ -38,11 +43,32 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
         app.dependency_overrides[get_session] = override_get_session
 
         try:
-            async with AsyncClient(
-                transport=ASGITransport(app=app),
-                base_url="http://test",
-            ) as test_client:
-                yield test_client
+            yield connection
         finally:
             app.dependency_overrides.pop(get_session, None)
             await transaction.rollback()
+
+
+@pytest.fixture
+async def client(connection: AsyncConnection) -> AsyncGenerator[AsyncClient, None]:
+    """A client authenticated as a User."""
+    async with api_client(await insert_user(connection)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+async def other_client(
+    connection: AsyncConnection,
+) -> AsyncGenerator[AsyncClient, None]:
+    """A client authenticated as another User."""
+    async with api_client(await insert_user(connection)) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+async def anonymous_client(
+    connection: AsyncConnection,
+) -> AsyncGenerator[AsyncClient, None]:
+    """A client without a token."""
+    async with api_client() as test_client:
+        yield test_client

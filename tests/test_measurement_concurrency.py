@@ -1,7 +1,7 @@
 """Races between two real connections.
 
 The shared `client` fixture runs on one connection, so it cannot show them.
-These tests commit, and delete their own Dataset afterwards.
+These tests commit, and delete their own rows afterwards.
 """
 
 import asyncio
@@ -11,23 +11,36 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.connection import engine
-from app.main import app
 from app.models.dataset import Dataset
 from app.models.glucose_measurement import GlucoseMeasurement
+from app.models.user import User
 from tests.locks import wait_until_blocked_by
+from tests.users import api_client, insert_user
 
 MOMENT = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-async def committed_dataset_id() -> AsyncGenerator[UUID, None]:
+async def committed_user_id() -> AsyncGenerator[UUID, None]:
+    async with engine.begin() as connection:
+        user_id = await insert_user(connection)
+
+    try:
+        yield user_id
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(delete(User).where(User.id == user_id))
+
+
+@pytest.fixture
+async def committed_dataset_id(committed_user_id: UUID) -> AsyncGenerator[UUID, None]:
     async with AsyncSession(engine) as session:
-        dataset = Dataset(name="Concurrency test")
+        dataset = Dataset(name="Concurrency test", user_id=committed_user_id)
         session.add(dataset)
         await session.flush()
         dataset_id = dataset.id
@@ -41,16 +54,14 @@ async def committed_dataset_id() -> AsyncGenerator[UUID, None]:
 
 
 async def post_while_moment_is_being_stored(
+    user_id: UUID,
     dataset_id: UUID,
     *,
     first_value: str,
     second_value: str,
 ) -> Response:
     async with (
-        AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url="http://test",
-        ) as client,
+        api_client(user_id) as client,
         asyncio.timeout(20),
         AsyncSession(engine) as first,
         asyncio.TaskGroup() as tasks,
@@ -96,9 +107,11 @@ async def stored_measurements(dataset_id: UUID) -> list[GlucoseMeasurement]:
 
 
 @pytest.mark.anyio
-async def test_concurrent_different_value_is_a_conflict(committed_dataset_id: UUID):
+async def test_concurrent_different_value_is_a_conflict(
+    committed_user_id: UUID, committed_dataset_id: UUID
+):
     response = await post_while_moment_is_being_stored(
-        committed_dataset_id, first_value="5.40", second_value="5.90"
+        committed_user_id, committed_dataset_id, first_value="5.40", second_value="5.90"
     )
 
     assert response.status_code == 409
@@ -108,9 +121,11 @@ async def test_concurrent_different_value_is_a_conflict(committed_dataset_id: UU
 
 
 @pytest.mark.anyio
-async def test_concurrent_equal_value_succeeds(committed_dataset_id: UUID):
+async def test_concurrent_equal_value_succeeds(
+    committed_user_id: UUID, committed_dataset_id: UUID
+):
     response = await post_while_moment_is_being_stored(
-        committed_dataset_id, first_value="5.40", second_value="5.40"
+        committed_user_id, committed_dataset_id, first_value="5.40", second_value="5.40"
     )
 
     assert response.status_code == 201

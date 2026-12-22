@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.dependencies import get_analytics_service
+from app.api.dependencies import get_analytics_service, get_current_user
 from app.schemas.analytics import (
     GlucoseStatisticsResponse,
     TimeInRangeResponse,
@@ -15,6 +15,7 @@ from app.services.errors import DatasetNotFoundError
 router = APIRouter(
     prefix="/datasets/{dataset_id}/analytics",
     tags=["Analytics"],
+    dependencies=[Depends(get_current_user)],
 )
 
 

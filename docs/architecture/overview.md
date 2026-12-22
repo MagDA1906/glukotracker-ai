@@ -82,7 +82,7 @@ A Dataset has at most one measurement per moment (`measured_at` as an instant, w
 - Same moment, same value → `201` with the stored measurement; nothing is written. A request whose response was lost can be sent again.
 - Same moment, different value → `409`, and nothing from the request is stored. The body is `{"detail": "Measurement conflicts with an existing value", "conflicts": [...]}`. It lists every conflict with `index` (bulk only), `measured_at`, `value` and `existing_value`.
 
-Errors are checked in the order `422`, `404`, `409`.
+Errors are checked in the order `422`, `404`, `409`, after [authentication](#error-order).
 
 The unique constraint on `(dataset_id, measured_at)` guarantees the rule for concurrent requests. Measurements are inserted with `INSERT … ON CONFLICT DO NOTHING`, and only then compared with what is stored. A check before the insert would not be safe. See [ADR 0001](../adr/0001-reject-conflicting-measurements.md) for why conflicts are not overwritten.
 
@@ -91,9 +91,11 @@ The unique constraint on `(dataset_id, measured_at)` guarantees the rule for con
 - `value` is serialized as a decimal string (e.g. `"5.40"`), not a JSON number.
 - `created_at` includes fractional seconds; ISO 8601 parsers must accept them (e.g. `ISO8601DateFormatter` with `.withFractionalSeconds` on iOS).
 
-## 6. Users and Registration
+## 6. Users and Authentication
 
-A User is a registered person who owns Datasets. `datasets.user_id` references the owner. It is still optional and the API does not use it yet: Dataset endpoints work without authentication. See [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) for how existing Datasets get an owner. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
+A User is a registered person who owns Datasets. `datasets.user_id` references the owner. It is still optional and the API does not use it yet: every authenticated User can access every Dataset. See [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) for how existing Datasets get an owner. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
+
+### Registration
 
 `POST /api/v1/auth/register` accepts `{"email", "password"}` and returns `201` with `id`, `email` and `created_at`.
 
@@ -107,8 +109,27 @@ The unique constraint on `email` decides who gets an address. The User is insert
 ### Password Storage
 
 - Only an Argon2id hash is stored, made by `argon2-cffi` with its default parameters. The hash contains its own salt and parameters.
-- Hashing runs in a worker thread, so it does not block the event loop.
-- Hashing finishes before the transaction starts, so no database transaction is open meanwhile.
+- Hashing and verification run in a worker thread, so they do not block the event loop.
+- No database transaction is open meanwhile: registration hashes before its transaction starts, login verifies after its transaction has ended.
+
+### Login
+
+`POST /api/v1/auth/login` accepts `{"email", "password"}` and returns `200` with `{"access_token", "token_type": "bearer", "expires_in": 3600}`.
+
+- The email is normalised as at registration. Only the maximum password length is checked.
+- An unknown email and a wrong password give the same `401` with `{"detail": "Invalid email or password"}`. For an unknown email the password is verified against a dummy hash with the same parameters, to reduce the difference in response time.
+
+### Access Tokens
+
+- An access token is a JWT signed with HS256 and valid for 60 minutes. Its claims are `sub` (the User id), `iat` and `exp`, all required. It cannot be revoked earlier.
+- Clients send it as `Authorization: Bearer <token>`.
+- All Dataset, measurement and analytics routers depend on `get_current_user`. Registration, login, the health checks and the API documentation are public. A test walks the OpenAPI schema and fails if any other operation works without a token.
+- Every token problem, including a User who no longer exists, gives the same `401` with `{"detail": "Not authenticated"}` and `WWW-Authenticate: Bearer`.
+- `get_current_user` reads the User in its own short transaction. It ends before the service starts, because services open their own transaction on the same session.
+
+### Error Order
+
+Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a body that is not valid JSON: FastAPI parses it first, so it gives `422` even without a token.
 
 ## 7. Database
 
@@ -130,6 +151,10 @@ Development and automated tests use separate databases:
 - Docker Compose publishes PostgreSQL on `127.0.0.1` only.
 - Setup steps are in the [README](../../README.md).
 
+### Signing Secret
+
+`JWT_SECRET` is read from the environment, then from `.env`, by `app/api/config.py`. It has no default, and the API does not start if it is shorter than 32 bytes. Only the API imports this module, so Alembic runs without the secret.
+
 ### Transaction Management
 
 - The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
@@ -144,7 +169,9 @@ The project has two main test levels:
 - Integration tests — API endpoints and database interactions.
 - Unit tests — isolated business and analytics calculations.
 
-Configuration tests complement them: connection settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
+Configuration tests complement them: connection settings and the signing secret are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
+
+The `client` fixture is authenticated as a User, `other_client` as another one, and `anonymous_client` has no token. Their Users are inserted directly, but the tokens are real and `get_current_user` is never overridden. The tests set their own random `JWT_SECRET` before importing the application.
 
 The integration test fixture uses a transaction that is rolled back after each test. Some tests do not use it:
 

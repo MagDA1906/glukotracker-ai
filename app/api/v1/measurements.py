@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import JSONResponse
 
-from app.api.dependencies import get_glucose_measurement_service
+from app.api.dependencies import get_current_user, get_glucose_measurement_service
 from app.repositories.glucose_measurement import NewGlucoseMeasurement
 from app.schemas.glucose_measurement import (
     BulkMeasurementConflictResponse,
@@ -19,6 +19,7 @@ from app.services.glucose_measurements import GlucoseMeasurementService
 router = APIRouter(
     prefix="/datasets/{dataset_id}/measurements",
     tags=["Glucose Measurements"],
+    dependencies=[Depends(get_current_user)],
 )
 
 

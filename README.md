@@ -22,6 +22,14 @@ Requires Python 3.12+ and Docker with Compose.
 
    `.env` is git-ignored. `change_me` is a placeholder password: replace it for any real environment.
 
+   Generate a secret and put it in `.env` as `JWT_SECRET`:
+
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+   The API signs access tokens with it and does not start without at least 32 bytes. Alembic and the tests do not need it. Use a different secret in every environment and keep it private: anyone who has it can act as any user. Changing it makes all issued tokens invalid.
+
 3. Start PostgreSQL. It is available on `127.0.0.1` only:
 
    ```bash

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -42,9 +42,18 @@ Email = Annotated[
 Password = Annotated[SecretStr, AfterValidator(_require_valid_unicode)]
 
 
+# Also limits login, to bound the hashing work of one request.
+MAX_PASSWORD_LENGTH = 128
+
+
 class RegisterRequest(BaseModel):
     email: Email
-    password: Password = Field(min_length=12, max_length=128)
+    password: Password = Field(min_length=12, max_length=MAX_PASSWORD_LENGTH)
+
+
+class LoginRequest(BaseModel):
+    email: Email
+    password: Password = Field(max_length=MAX_PASSWORD_LENGTH)
 
 
 class UserResponse(BaseModel):
@@ -53,3 +62,9 @@ class UserResponse(BaseModel):
     id: UUID
     email: str
     created_at: datetime
+
+
+class AccessTokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int

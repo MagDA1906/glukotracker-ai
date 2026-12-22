@@ -14,6 +14,16 @@ class EmailAlreadyRegisteredError(Exception):
         super().__init__("Email is already registered")
 
 
+class InvalidCredentialsError(Exception):
+    def __init__(self) -> None:
+        super().__init__("Invalid email or password")
+
+
+class InvalidAccessTokenError(Exception):
+    def __init__(self) -> None:
+        super().__init__("Not authenticated")
+
+
 @dataclass(frozen=True)
 class MeasurementConflict:
     index: int
