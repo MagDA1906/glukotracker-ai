@@ -22,6 +22,14 @@ Requires Python 3.12+ and Docker with Compose.
 
    `.env` is git-ignored. `change_me` is a placeholder password: replace it for any real environment.
 
+   Generate a secret and put it in `.env` as `JWT_SECRET`:
+
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(32))"
+   ```
+
+   The API signs access tokens with it and does not start without at least 32 bytes. Alembic and the tests do not need it. Use a different secret in every environment and keep it private: anyone who has it can act as any user. Changing it makes all issued tokens invalid.
+
 3. Start PostgreSQL. It is available on `127.0.0.1` only:
 
    ```bash
@@ -34,6 +42,8 @@ Requires Python 3.12+ and Docker with Compose.
    alembic upgrade head
    DB_NAME=glukotracker_test alembic upgrade head
    ```
+
+   If the development database has Datasets created before users existed, follow [these steps](#upgrading-a-database-with-existing-datasets) instead of the first command.
 
 ## Development
 
@@ -64,6 +74,41 @@ PostgreSQL applies `DB_PASSWORD` and the scripts in `docker/initdb/` only when i
   ```bash
   docker compose exec db createdb -U app glukotracker_test
   ```
+
+## Upgrading a database with existing Datasets
+
+Every Dataset must have an owner. Datasets created before users existed have none, so you assign their owner by hand between two migrations. No data is lost.
+
+A plain `alembic upgrade head` does not work here. It stops with the number of Datasets without an owner and applies nothing, not even the first migration. Follow these steps instead. An empty database does not need them.
+
+1. Update the code, set `JWT_SECRET` (see [Setup](#setup)), install the new dependencies and apply the first migration by its id:
+
+   ```bash
+   pip install -e ".[dev]"
+   alembic upgrade 8b2e6f4c1d90
+   ```
+
+2. Start the API and register:
+
+   ```bash
+   curl -X POST http://127.0.0.1:8000/api/v1/auth/register \
+     -H "Content-Type: application/json" \
+     -d '{"email": "you@example.com", "password": "at least 12 characters"}'
+   ```
+
+3. Assign all Datasets without an owner to that user. Write the email in lower case, as the API stores it:
+
+   ```bash
+   docker compose exec db psql -U app -d glukotracker -c "UPDATE datasets SET user_id = (SELECT id FROM users WHERE email = 'you@example.com') WHERE user_id IS NULL"
+   ```
+
+4. Apply the remaining migration:
+
+   ```bash
+   alembic upgrade head
+   ```
+
+If the email in step 3 is mistyped, `psql` still reports `UPDATE` with a row count, but the Datasets stay without an owner and step 4 fails without changing anything. Repeat step 3 with the correct email. Until a Dataset has an owner, the API answers `404` for it.
 
 ## Running several copies
 

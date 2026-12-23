@@ -1,16 +1,26 @@
-from fastapi import Depends  # noqa: I001
+from fastapi import Depends, HTTPException, status  # noqa: I001
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.config import JWT_SECRET
 from app.database.session import get_session
+from app.models.user import User
 from app.repositories.dataset import DatasetRepository
 from app.repositories.glucose_measurement import (
     GlucoseMeasurementRepository,
 )
 from app.repositories.analytics import AnalyticsRepository
+from app.repositories.user import UserRepository
 
 from app.services.analytics.service import AnalyticsService
+from app.services.auth import AuthService
 from app.services.datasets import DatasetService
+from app.services.errors import InvalidAccessTokenError
 from app.services.glucose_measurements import GlucoseMeasurementService
+from app.services.tokens import AccessTokens
+
+# Without auto_error, a missing token gets the same 401 as an invalid one.
+bearer_token = HTTPBearer(bearerFormat="JWT", auto_error=False)
 
 
 def get_dataset_repository(
@@ -61,3 +71,37 @@ def get_analytics_service(
         repository=repository,
         dataset_repository=dataset_repository,
     )
+
+
+def get_user_repository(
+    session: AsyncSession = Depends(get_session),
+) -> UserRepository:
+    return UserRepository(session)
+
+
+def get_access_tokens() -> AccessTokens:
+    return AccessTokens(JWT_SECRET)
+
+
+def get_auth_service(
+    repository: UserRepository = Depends(get_user_repository),
+    tokens: AccessTokens = Depends(get_access_tokens),
+) -> AuthService:
+    return AuthService(repository=repository, tokens=tokens)
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_token),
+    service: AuthService = Depends(get_auth_service),
+) -> User:
+    try:
+        if credentials is None:
+            raise InvalidAccessTokenError
+
+        return await service.get_user_by_token(credentials.credentials)
+    except InvalidAccessTokenError as error:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(error),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from error

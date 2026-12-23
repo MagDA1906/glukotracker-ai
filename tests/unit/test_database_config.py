@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -7,19 +6,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import make_url
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
 PRINT_DATABASE_URL = (
     "from app.database.connection import engine; "
     "print(engine.url.render_as_string(hide_password=False))"
 )
-
-
-@pytest.fixture
-def project(tmp_path: Path) -> Path:
-    """A copy of the application that cannot see the developer's own .env."""
-    shutil.copytree(REPO_ROOT / "app", tmp_path / "app")
-    return tmp_path
 
 
 def load_config(project: Path, **db_env: str) -> subprocess.CompletedProcess[str]:

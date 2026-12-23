@@ -11,8 +11,9 @@ from app.services.analytics.statistics import (
 from app.services.analytics.time_in_range import (
     TimeInRangeStatistics,
     calculate_time_in_range,
+    validate_time_in_range_parameters,
 )
-from app.services.errors import DatasetNotFoundError
+from app.services.datasets import get_owned_dataset
 
 
 class AnalyticsService:
@@ -26,14 +27,17 @@ class AnalyticsService:
 
     async def get_statistics(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
         start: datetime,
         end: datetime,
     ) -> GlucoseStatistics:
-        dataset = await self.dataset_repository.get_by_id(dataset_id)
-
-        if dataset is None:
-            raise DatasetNotFoundError
+        await get_owned_dataset(
+            self.dataset_repository,
+            dataset_id=dataset_id,
+            user_id=user_id,
+        )
 
         measurements = await self.repository.get_values(
             dataset_id=dataset_id,
@@ -47,17 +51,29 @@ class AnalyticsService:
 
     async def get_time_in_range(
         self,
+        *,
         dataset_id: UUID,
+        user_id: UUID,
         start: datetime,
         end: datetime,
         lower_bound: Decimal,
         upper_bound: Decimal,
         max_gap: timedelta = timedelta(minutes=15),
     ) -> TimeInRangeStatistics:
-        dataset = await self.dataset_repository.get_by_id(dataset_id)
+        # Invalid parameters are reported before a missing Dataset.
+        validate_time_in_range_parameters(
+            start=start,
+            end=end,
+            lower_bound=lower_bound,
+            upper_bound=upper_bound,
+            max_gap=max_gap,
+        )
 
-        if dataset is None:
-            raise DatasetNotFoundError
+        await get_owned_dataset(
+            self.dataset_repository,
+            dataset_id=dataset_id,
+            user_id=user_id,
+        )
 
         measurements = await self.repository.get_measurements_for_time_in_range(
             dataset_id=dataset_id,

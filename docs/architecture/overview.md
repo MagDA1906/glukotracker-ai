@@ -39,7 +39,7 @@ Analytics is organized as a separate service module.
 
 1. The API router receives an analytics request.
 2. The router validates request parameters and resolves the AnalyticsService dependency.
-3. AnalyticsService verifies that the requested Dataset exists.
+3. AnalyticsService verifies that the requested Dataset belongs to the current User, using the [check shared by all services](#dataset-ownership).
 4. The service retrieves the required glucose measurements through repositories.
 5. Pure calculation functions process the measurement data.
 6. The API returns the result using the corresponding response schema.
@@ -71,7 +71,7 @@ The default `max_gap` is 15 minutes.
 - The request body is `{"measurements": [...]}`; each item uses the same validation rules as the single-measurement endpoint (`GlucoseMeasurementCreate`).
 - The list must contain between 1 and 2000 items. 2000 covers one day of one-minute CGM measurements (1440) with margin; clients with a larger backlog split it into several requests, each of which is atomic on its own.
 - The response is `201` with `{"measurements": [...]}` of `GlucoseMeasurementResponse`, in request order.
-- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for an unknown Dataset returns `422`.
+- Errors: invalid body (empty, too long, any invalid item) → `422` with the item index in `loc`; unknown or another User's Dataset → `404` with `{"detail": "Dataset not found"}`. Body validation runs first, so an invalid body for such a Dataset returns `422`.
 - Repeated and conflicting measurements follow the rule below, as in the single-measurement endpoint.
 
 ### One Measurement per Moment
@@ -82,7 +82,7 @@ A Dataset has at most one measurement per moment (`measured_at` as an instant, w
 - Same moment, same value → `201` with the stored measurement; nothing is written. A request whose response was lost can be sent again.
 - Same moment, different value → `409`, and nothing from the request is stored. The body is `{"detail": "Measurement conflicts with an existing value", "conflicts": [...]}`. It lists every conflict with `index` (bulk only), `measured_at`, `value` and `existing_value`.
 
-Errors are checked in the order `422`, `404`, `409`.
+Errors are checked in the order `422`, `404`, `409`, after [authentication](#error-order).
 
 The unique constraint on `(dataset_id, measured_at)` guarantees the rule for concurrent requests. Measurements are inserted with `INSERT … ON CONFLICT DO NOTHING`, and only then compared with what is stored. A check before the insert would not be safe. See [ADR 0001](../adr/0001-reject-conflicting-measurements.md) for why conflicts are not overwritten.
 
@@ -91,7 +91,56 @@ The unique constraint on `(dataset_id, measured_at)` guarantees the rule for con
 - `value` is serialized as a decimal string (e.g. `"5.40"`), not a JSON number.
 - `created_at` includes fractional seconds; ISO 8601 parsers must accept them (e.g. `ISO8601DateFormatter` with `.withFractionalSeconds` on iOS).
 
-## 6. Database
+## 6. Users and Authentication
+
+A User is a registered person who owns Datasets. `datasets.user_id` references the owner and is `NOT NULL`, so the database guarantees that every Dataset has one. The migration that adds this constraint fails while a Dataset has no owner; [ADR 0002](../adr/0002-require-manual-owner-for-existing-datasets.md) explains why, and the [README](../../README.md#upgrading-a-database-with-existing-datasets) describes the upgrade. The foreign key is `ON DELETE RESTRICT`, so a User who owns Datasets cannot be deleted.
+
+### Registration
+
+`POST /api/v1/auth/register` accepts `{"email", "password"}` and returns `201` with `id`, `email` and `created_at`.
+
+- Email: surrounding whitespace is removed, the format is validated and the whole address is lowercased.
+- Password: 12 to 128 characters, no composition rules, never trimmed or changed.
+- Errors: invalid body → `422`; taken email → `409` with `{"detail": "Email is already registered"}`.
+- Validation errors of the authentication endpoints omit `input`, which FastAPI includes by default, because it can contain the password.
+
+The unique constraint on `email` decides who gets an address. The User is inserted with `INSERT … ON CONFLICT DO NOTHING`, so simultaneous registrations give one `201` and one `409`.
+
+### Password Storage
+
+- Only an Argon2id hash is stored, made by `argon2-cffi` with its default parameters. The hash contains its own salt and parameters.
+- Hashing and verification run in a worker thread, so they do not block the event loop.
+- No database transaction is open meanwhile: registration hashes before its transaction starts, login verifies after its transaction has ended.
+
+### Login
+
+`POST /api/v1/auth/login` accepts `{"email", "password"}` and returns `200` with `{"access_token", "token_type": "bearer", "expires_in": 3600}`.
+
+- The email is normalised as at registration. Only the maximum password length is checked.
+- An unknown email and a wrong password give the same `401` with `{"detail": "Invalid email or password"}`. For an unknown email the password is verified against a dummy hash with the same parameters, to reduce the difference in response time.
+
+### Access Tokens
+
+- An access token is a JWT signed with HS256 and valid for 60 minutes. Its claims are `sub` (the User id), `iat` and `exp`, all required. It cannot be revoked earlier.
+- Clients send it as `Authorization: Bearer <token>`.
+- All Dataset, measurement and analytics routers depend on `get_current_user`. Registration, login, the health checks and the API documentation are public. A test walks the OpenAPI schema and fails if any other operation works without a token.
+- Every token problem, including a User who no longer exists, gives the same `401` with `{"detail": "Not authenticated"}` and `WWW-Authenticate: Bearer`.
+- `get_current_user` reads the User in its own short transaction. It ends before the service starts, because services open their own transaction on the same session.
+
+### Dataset Ownership
+
+Only its owner can access a Dataset, its measurements and its analytics.
+
+- The owner of a new Dataset is always the authenticated User. The endpoint passes the User's id to the service as a separate argument. A `user_id` in the request body is ignored, like any other unknown field, and ownership sent by a client is never trusted.
+- Every service that works with an existing Dataset calls `get_owned_dataset` in `app/services/datasets.py`. It looks the Dataset up by id and owner together. New features must use it too.
+- Another User's Dataset and an unknown one give the same `404` with `{"detail": "Dataset not found"}`, so the response does not reveal that a Dataset exists. The same applies to a Dataset without an owner, which can exist only during the upgrade.
+- `DatasetResponse` does not include the owner: it is always the caller.
+
+### Error Order
+
+Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a body that is not valid JSON: FastAPI parses it first, so it gives `422` even without a token.
+
+## 7. Database
 
 PostgreSQL is used as the persistent storage layer.
 
@@ -111,26 +160,33 @@ Development and automated tests use separate databases:
 - Docker Compose publishes PostgreSQL on `127.0.0.1` only.
 - Setup steps are in the [README](../../README.md).
 
+### Signing Secret
+
+`JWT_SECRET` is read from the environment, then from `.env`, by `app/api/config.py`. It has no default, and the API does not start if it is shorter than 32 bytes. Only the API imports this module, so Alembic runs without the secret.
+
 ### Transaction Management
 
 - The service layer owns the transaction boundary: each write workflow opens exactly one `async with session.begin()`.
 - Repositories add and flush, or execute statements; they never commit or begin transactions.
-- All reads that a write depends on (e.g. the Dataset existence check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
+- All reads that a write depends on (e.g. the Dataset ownership check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
 - Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
 
-## 7. Testing
+## 8. Testing
 
 The project has two main test levels:
 
 - Integration tests — API endpoints and database interactions.
 - Unit tests — isolated business and analytics calculations.
 
-Configuration tests complement them: connection settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
+Configuration tests complement them: connection settings and the signing secret are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
 
-The integration test fixture uses a transaction that is rolled back after each test. Two kinds of tests do not use it:
+The `client` fixture is authenticated as a User, `other_client` as another one, and `anonymous_client` has no token. Their Users are inserted directly, but the tokens are real and `get_current_user` is never overridden. The tests set their own random `JWT_SECRET` before importing the application.
 
-- Concurrency tests need two real connections. They commit, and delete their own Dataset afterwards.
-- The migration test runs Alembic on its own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`.
+The integration test fixture uses a transaction that is rolled back after each test. Some tests do not use it:
+
+- Concurrency tests need two real connections. They commit, and delete their own rows afterwards.
+- Migration tests run Alembic on their own connection, inside a transaction that is rolled back. `migrations/env.py` accepts that connection through `config.attributes["connection"]`. They check that existing rows survive, that the mandatory owner is refused while a Dataset has none, and that an empty database upgrades to head in one step.
+- The tests of the `ON DELETE RESTRICT` rule and of the failed User lookup work on their own database session and never commit.
 
 ### Continuous Integration
 

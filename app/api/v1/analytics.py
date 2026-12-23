@@ -4,7 +4,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from app.api.dependencies import get_analytics_service
+from app.api.dependencies import get_analytics_service, get_current_user
+from app.models.user import User
 from app.schemas.analytics import (
     GlucoseStatisticsResponse,
     TimeInRangeResponse,
@@ -15,6 +16,7 @@ from app.services.errors import DatasetNotFoundError
 router = APIRouter(
     prefix="/datasets/{dataset_id}/analytics",
     tags=["Analytics"],
+    dependencies=[Depends(get_current_user)],
 )
 
 
@@ -26,6 +28,7 @@ async def get_statistics(
     dataset_id: UUID,
     start: datetime,
     end: datetime,
+    user: User = Depends(get_current_user),
     service: AnalyticsService = Depends(get_analytics_service),
 ):
     if start >= end:
@@ -37,6 +40,7 @@ async def get_statistics(
     try:
         return await service.get_statistics(
             dataset_id=dataset_id,
+            user_id=user.id,
             start=start,
             end=end,
         )
@@ -57,11 +61,13 @@ async def get_time_in_range(
     end: datetime,
     lower_bound: Decimal,
     upper_bound: Decimal,
+    user: User = Depends(get_current_user),
     service: AnalyticsService = Depends(get_analytics_service),
 ):
     try:
         return await service.get_time_in_range(
             dataset_id=dataset_id,
+            user_id=user.id,
             start=start,
             end=end,
             lower_bound=lower_bound,

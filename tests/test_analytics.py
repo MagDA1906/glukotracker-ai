@@ -8,6 +8,7 @@ from app.database.connection import engine
 from app.models.dataset import Dataset
 from app.models.glucose_measurement import GlucoseMeasurement
 from app.repositories.analytics import AnalyticsRepository
+from tests.users import insert_user
 
 
 @pytest.mark.anyio
@@ -113,8 +114,6 @@ async def test_get_glucose_statistics_with_invalid_period(client):
 @pytest.mark.anyio
 async def test_get_measurements_for_time_in_range():
     start = datetime(2026, 12, 17, 10, 0, tzinfo=UTC)
-    dataset = Dataset(name="TIR repository test")
-
     async with engine.connect() as connection:
         transaction = await connection.begin()
 
@@ -124,6 +123,10 @@ async def test_get_measurements_for_time_in_range():
                 expire_on_commit=False,
                 join_transaction_mode="create_savepoint",
             ) as session:
+                dataset = Dataset(
+                    name="TIR repository test",
+                    user_id=await insert_user(connection),
+                )
                 session.add(dataset)
                 await session.flush()
 
