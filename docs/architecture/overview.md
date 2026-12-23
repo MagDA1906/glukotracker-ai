@@ -134,6 +134,7 @@ Only its owner can access a Dataset, its measurements and its analytics.
 - The owner of a new Dataset is always the authenticated User. The endpoint passes the User's id to the service as a separate argument. A `user_id` in the request body is ignored, like any other unknown field, and ownership sent by a client is never trusted.
 - Every service that works with an existing Dataset calls `get_owned_dataset` in `app/services/datasets.py`. It looks the Dataset up by id and owner together. New features must use it too.
 - Another User's Dataset and an unknown one give the same `404` with `{"detail": "Dataset not found"}`, so the response does not reveal that a Dataset exists. The same applies to a Dataset without an owner, which can exist only during the upgrade.
+- `get_owned_dataset` raises `DatasetNotFoundError`. One application-level handler in `app/api/errors.py` turns it into this response, so endpoints do not catch it. Errors whose response depends on the endpoint, such as a measurement conflict, are still mapped in the endpoint.
 - `DatasetResponse` does not include the owner: it is always the caller.
 
 ### Error Order

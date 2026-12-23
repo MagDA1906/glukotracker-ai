@@ -11,7 +11,6 @@ from app.schemas.analytics import (
     TimeInRangeResponse,
 )
 from app.services.analytics.service import AnalyticsService
-from app.services.errors import DatasetNotFoundError
 
 router = APIRouter(
     prefix="/datasets/{dataset_id}/analytics",
@@ -37,18 +36,12 @@ async def get_statistics(
             detail="Start must be earlier than end",
         )
 
-    try:
-        return await service.get_statistics(
-            dataset_id=dataset_id,
-            user_id=user.id,
-            start=start,
-            end=end,
-        )
-    except DatasetNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
+    return await service.get_statistics(
+        dataset_id=dataset_id,
+        user_id=user.id,
+        start=start,
+        end=end,
+    )
 
 
 @router.get(
@@ -73,11 +66,6 @@ async def get_time_in_range(
             lower_bound=lower_bound,
             upper_bound=upper_bound,
         )
-    except DatasetNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
