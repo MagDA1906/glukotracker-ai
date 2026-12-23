@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
 
 from app.api.dependencies import get_current_user, get_glucose_measurement_service
@@ -14,7 +14,7 @@ from app.schemas.glucose_measurement import (
     GlucoseMeasurementResponse,
     MeasurementConflictResponse,
 )
-from app.services.errors import DatasetNotFoundError, MeasurementConflictError
+from app.services.errors import MeasurementConflictError
 from app.services.glucose_measurements import GlucoseMeasurementService
 
 router = APIRouter(
@@ -67,11 +67,6 @@ async def create_measurement(
             user_id=user.id,
             measurement=_to_new_measurement(payload),
         )
-    except DatasetNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
     except MeasurementConflictError as error:
         return _conflict_response(error, MeasurementConflictResponse)
 
@@ -100,11 +95,6 @@ async def create_measurements_bulk(
             user_id=user.id,
             measurements=[_to_new_measurement(item) for item in payload.measurements],
         )
-    except DatasetNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
     except MeasurementConflictError as error:
         return _conflict_response(error, BulkMeasurementConflictResponse)
 
@@ -122,13 +112,7 @@ async def get_measurements(
         get_glucose_measurement_service,
     ),
 ):
-    try:
-        return await service.get_measurements(
-            dataset_id=dataset_id,
-            user_id=user.id,
-        )
-    except DatasetNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
+    return await service.get_measurements(
+        dataset_id=dataset_id,
+        user_id=user.id,
+    )

@@ -1,12 +1,11 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from app.api.dependencies import get_current_user, get_dataset_service
 from app.models.user import User
 from app.schemas.dataset import DatasetCreate, DatasetResponse
 from app.services.datasets import DatasetService
-from app.services.errors import DatasetNotFoundError
 
 router = APIRouter(
     prefix="/datasets",
@@ -37,10 +36,4 @@ async def get_dataset(
     user: User = Depends(get_current_user),
     service: DatasetService = Depends(get_dataset_service),
 ):
-    try:
-        return await service.get_dataset(dataset_id=dataset_id, user_id=user.id)
-    except DatasetNotFoundError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
+    return await service.get_dataset(dataset_id=dataset_id, user_id=user.id)
