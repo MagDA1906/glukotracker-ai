@@ -97,11 +97,41 @@ pytest -v
 
 - If the current branch is `main`, create a feature branch before making changes.
 - Never implement changes directly on `main`.
-- Use a dedicated feature branch for each task.
 - Commit changes to the feature branch.
 - Push completed feature branches to the remote repository.
-- Create Pull Requests targeting `main` when implementation is complete.
 - Do not approve or merge Pull Requests unless explicitly authorized by the user.
+- Follow the Pull Request Pipeline below.
+
+## Pull Request Pipeline
+
+The history of `main` is linear: no merge commits.
+
+### Branches
+
+- A branch is a part of the work that can be merged into `main` without breaking it. Commits that would break `main` on their own go together in one branch.
+- The agent decides how to split a task into branches before creating the first one.
+- A task closed by one Pull Request uses `feature/<name>`. A task with several Pull Requests numbers its branches from zero: `feature/<name>/0`, `feature/<name>/1`. Use `chore/` instead of `feature/` for maintenance.
+- A branch may contain any number of commits.
+- Stack a branch on the previous one if it depends on it. Otherwise start it from `main`, so that independent branches can proceed in parallel.
+- Put branches that add Alembic migrations in one stack, so that there is always a single migration head.
+- Start a commit title with its ticket number, if there is one: `20: Register a User with email and password`.
+
+### Pull Requests
+
+- Create one Pull Request for each branch when its implementation is complete.
+- The base is the previous branch for a stacked branch and `main` for any other.
+- Never merge a Pull Request into another feature branch.
+
+### Review and merge
+
+1. Commit review fixes separately as `fix after remarks x1`, `fix after remarks x2`. Do not amend.
+2. After the user approves the Pull Request, fold these fixes into the commits they correct. Do not squash anything else unless the user asks.
+3. Rebase the branch on `main` and resolve conflicts. All its commits are kept.
+4. Check that folding did not change the code, run all Quality Gates and push with `--force-with-lease`.
+5. The user merges with "Rebase and merge" after CI passes.
+6. Verify that the changes are in `main`. Before deleting the merged branch, retarget the next Pull Request to `main`.
+7. Delete the merged branch locally and on the remote.
+8. Rebase the remaining branches of the stack in order, without the commits already merged, and push them with `--force-with-lease`.
 
 ## Documentation
 
