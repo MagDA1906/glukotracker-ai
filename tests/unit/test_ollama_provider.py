@@ -144,12 +144,49 @@ async def test_tool_requests_win_over_text(content: str):
         (404, {"error": "model 'qwen3.5:4b' not found"}),
         (400, {"error": '"qwen3.5:4b" does not support thinking'}),
         (500, {"error": "llama runner process has terminated"}),
+        (500, {"error": 'Post "http://127.0.0.1:52100/completion": EOF'}),
+        (500, {"error": None}),
+        (500, ["XML syntax error"]),
+        (502, {"error": "XML syntax error on line 1: unexpected EOF"}),
         (302, {}),
     ],
 )
 async def test_error_status_means_unavailable(status_code: int, content: Any):
     with pytest.raises(LLMUnavailableError):
         await answering(content, status_code).complete(QUESTION, [TOOL])
+
+
+@pytest.mark.anyio
+async def test_error_status_without_json_means_unavailable():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, content=b"XML syntax error\xff")
+
+    with pytest.raises(LLMUnavailableError):
+        await provider(handler).complete(QUESTION, [TOOL])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Recorded with qwen3.5:4b.
+        "XML syntax error on line 12: element <function> closed by </parameter>",
+        # The others are what the parsers of Qwen models in Ollama 0.40 can return.
+        "expected element type <function> but have <tool>",
+        "EOF",
+        "failed to parse JSON: unexpected end of JSON input",
+        "invalid character '}' looking for beginning of value",
+        "unexpected end of JSON input",
+        "json: cannot unmarshal string into Go value of type parsers.call",
+    ],
+)
+async def test_tool_request_that_ollama_cannot_parse_is_unusable(error: str):
+    # The model is available, but Ollama reports this with the status of a failure.
+    with pytest.raises(LLMResponseError) as raised:
+        await answering({"error": error}, 500).complete(QUESTION, [TOOL])
+
+    # The error of the parser can quote what the model wrote.
+    assert raised.value.reason == "malformed tool request"
 
 
 @pytest.mark.anyio

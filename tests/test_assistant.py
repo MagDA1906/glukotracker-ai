@@ -1021,6 +1021,14 @@ def send_corrupt_body(request: Request) -> Response:
             "connection",
             "HTTP 404",
         ),
+        (
+            lambda _: Response(
+                500, json={"error": "XML syntax error on line 1: <PRIVATE>"}
+            ),
+            502,
+            "response parsing",
+            "malformed tool request",
+        ),
         (send_corrupt_body, 502, "response parsing", "DecodingError"),
         (
             lambda _: Response(200, text="PRIVATE-BODY"),
@@ -1043,7 +1051,15 @@ def send_corrupt_body(request: Request) -> Response:
             "empty",
         ),
     ],
-    ids=["refused", "error status", "corrupt", "not JSON", "truncated", "empty"],
+    ids=[
+        "refused",
+        "error status",
+        "malformed tool request",
+        "corrupt",
+        "not JSON",
+        "truncated",
+        "empty",
+    ],
 )
 async def test_logs_of_a_failure_show_the_stage_and_nothing_private(
     client: AsyncClient,
