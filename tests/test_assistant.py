@@ -3,8 +3,8 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any, Self
 from uuid import UUID, uuid4
 
 import pytest
@@ -205,7 +205,7 @@ ALL_DATA = {"period": "all_data"}
 
 def values(tool_call: dict[str, Any]) -> dict[str, Any]:
     """The result of statistics without its period."""
-    period = {"start", "end", "timezone"}
+    period = {"start", "end", "first_day", "last_day", "timezone"}
     assert tool_call["result"].keys() >= period
     return {k: v for k, v in tool_call["result"].items() if k not in period}
 
@@ -234,6 +234,8 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
     }
     result = {
         **bounds,
+        "first_day": "2026-11-01",
+        "last_day": "2026-12-06",
         "timezone": "Asia/Tokyo",
         # 29.56 / 4 = 7.39
         "mean": 7.4,
@@ -358,6 +360,8 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
             "result": {
                 "start": None,
                 "end": None,
+                "first_day": None,
+                "last_day": None,
                 "timezone": "UTC",
                 "measurement_count": 0,
                 "insufficient_data": True,
@@ -461,6 +465,8 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
             "result": {
                 "start": start,
                 "end": end,
+                "first_day": "2025-10-01",
+                "last_day": "2025-10-31",
                 "timezone": "Europe/Berlin",
                 "mean": 6.5,
                 "minimum": 5.0,
@@ -501,9 +507,113 @@ async def test_model_is_told_that_an_unfinished_period_ends_now(
     end = datetime.fromisoformat(result["end"])
     assert before <= end <= after
     assert end.utcoffset() == timedelta(hours=9)
+    # The day that has begun belongs to the period.
+    assert result["last_day"] == end.date().isoformat()
     # The client sees the same bounds in both places.
     for bound in ("start", "end"):
         assert result[bound] == tool_call["arguments"][bound]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("now", "timezone", "period", "start", "end", "last_day"),
+    [
+        (
+            "2026-12-26T10:30:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_week"},
+            "2026-12-14T00:00:00+01:00",
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-20",
+        ),
+        # The first moment after that week. In UTC it is still Sunday.
+        (
+            "2026-12-20T23:00:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_week"},
+            "2026-12-14T00:00:00+01:00",
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-20",
+        ),
+        # The week ends in the next year.
+        (
+            "2027-01-05T15:00:00+00:00",
+            "America/New_York",
+            {"period": "previous_week"},
+            "2026-12-28T00:00:00-05:00",
+            "2027-01-04T00:00:00-05:00",
+            "2027-01-03",
+        ),
+        # Clocks went forward on the last day.
+        (
+            "2026-03-31T10:00:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_week"},
+            "2026-03-23T00:00:00+01:00",
+            "2026-03-30T00:00:00+02:00",
+            "2026-03-29",
+        ),
+        (
+            "2026-12-26T10:30:00+00:00",
+            "Europe/Berlin",
+            {"period": "month", "month": 11},
+            "2026-11-01T00:00:00+01:00",
+            "2026-12-01T00:00:00+01:00",
+            "2026-11-30",
+        ),
+        # Midnight: today has begun, although nothing of it is over.
+        (
+            "2026-12-20T23:00:00+00:00",
+            "Europe/Berlin",
+            {"period": "today"},
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-21",
+        ),
+    ],
+    ids=["week", "Monday 00:00", "new year", "clock change", "month", "midnight"],
+)
+async def test_model_is_given_the_days_that_the_period_includes(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    now: str,
+    timezone: str,
+    period: dict[str, Any],
+    start: str,
+    end: str,
+    last_day: str,
+):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromisoformat(now).astimezone(tz)
+
+    monkeypatch.setattr("app.services.assistant.service.datetime", FixedDatetime)
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(statistics(period), TextAnswer("Done")))
+
+    response = await ask(client, dataset_id, timezone=timezone)
+
+    assert response.status_code == 200
+    [tool_call] = response.json()["tool_calls"]
+    assert tool_call["result"] == {
+        "start": start,
+        "end": end,
+        "first_day": start[:10],
+        "last_day": last_day,
+        "timezone": timezone,
+        "measurement_count": 0,
+        "insufficient_data": True,
+    }
+    messages, _ = provider.calls[1]
+    instructions, given = messages[0], messages[-1]
+    assert isinstance(given, ToolResultMessage)
+    assert json.loads(given.content) == tool_call["result"]
+    # The model is to name these days and not to work them out from end.
+    assert isinstance(instructions, SystemMessage)
+    assert "from first_day to last_day, both included" in instructions.content
+    assert "Never name end as the last day" in instructions.content
 
 
 @pytest.mark.anyio

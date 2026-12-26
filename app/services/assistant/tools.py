@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -39,6 +39,7 @@ STATISTICS_TOOL = ToolDefinition(
         "Get the mean, minimum and maximum glucose in mmol/L and the number of"
         " measurements in one period. Call it once for each period."
         " The result covers the period from start, included, to end, not included."
+        " first_day and last_day are its days, both included."
         " Never call it if the question is about nights, mornings, other parts of"
         " the day or days of the week: it cannot filter by them, and values for the"
         " whole period would be misleading."
@@ -175,7 +176,11 @@ def describe_statistics(
     statistics: GlucoseStatistics, interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, Any]:
     """Give the values with the period they are for, or without them if too few."""
-    period = {**_describe_bounds(interval, timezone), "timezone": timezone.key}
+    period = {
+        **_describe_bounds(interval, timezone),
+        **_describe_days(interval, timezone),
+        "timezone": timezone.key,
+    }
 
     if (
         statistics.count < MIN_MEASUREMENTS
@@ -207,6 +212,21 @@ def _describe_bounds(
     }
 
 
+def _describe_days(
+    interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, str | None]:
+    """Give the first and the last day, because the model takes end for the last."""
+    if interval is None:
+        return {"first_day": None, "last_day": None}
+
+    # The period is empty at the very moment it begins.
+    last_moment = max(interval.start, interval.end - timedelta.resolution)
+    return {
+        "first_day": _to_timezone(interval.start, timezone).date().isoformat(),
+        "last_day": _to_timezone(last_moment, timezone).date().isoformat(),
+    }
+
+
 def _round(value: Decimal) -> float:
     """Round to one decimal, so that the model does not have to."""
     return float(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
@@ -217,8 +237,12 @@ def _describe_moment(moment: datetime | None, timezone: ZoneInfo) -> str | None:
     if moment is None:
         return None
 
+    return _to_timezone(moment, timezone).isoformat()
+
+
+def _to_timezone(moment: datetime, timezone: ZoneInfo) -> datetime:
     try:
-        return moment.astimezone(timezone).isoformat()
+        return moment.astimezone(timezone)
     except OverflowError:
         # Outside the years 1 to 9999 in this time zone.
-        return moment.astimezone(UTC).isoformat()
+        return moment.astimezone(UTC)
