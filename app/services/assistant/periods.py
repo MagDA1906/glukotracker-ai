@@ -173,12 +173,12 @@ def compute_interval(
         case LastHours(n=n):
             return _compute_last(n, timedelta(hours=1), now=now)
         case CurrentOrPrevious():
-            first, last = _find_days(period, today)
+            first, last = _days_of_current_or_previous(period, today)
         case Month(month=month, year=year):
             first = date(year or _latest_year(month, 1, today), month, 1)
             last = _last_of_month(first)
         case Dates():
-            first, last = _find_dates(period, today)
+            first, last = _days_of_dates(period, today)
 
     if first > today:
         raise PeriodError(
@@ -209,7 +209,9 @@ def _compute_last(n: int, unit: timedelta, *, now: datetime) -> Interval:
         raise PeriodError("n is too large.") from None
 
 
-def _find_days(period: CurrentOrPrevious, today: date) -> tuple[date, date]:
+def _days_of_current_or_previous(
+    period: CurrentOrPrevious, today: date
+) -> tuple[date, date]:
     """Return the first and the last day."""
     monday = today - today.weekday() * DAY
     first_of_month = today.replace(day=1)
@@ -230,7 +232,8 @@ def _find_days(period: CurrentOrPrevious, today: date) -> tuple[date, date]:
             return last.replace(day=1), last
 
 
-def _find_dates(period: Dates, today: date) -> tuple[date, date]:
+def _days_of_dates(period: Dates, today: date) -> tuple[date, date]:
+    """Return the first and the last day."""
     start, end = _parse_month_day(period.start), _parse_month_day(period.end)
     year = period.year or _latest_year(*start, today)
     end_year = year + 1 if end < start else year

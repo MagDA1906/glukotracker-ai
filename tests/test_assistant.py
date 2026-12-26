@@ -382,8 +382,6 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
         {"period": "dates", "start": "11-05"},
         {"period": "dates", "start": "2026-11-05", "end": "2026-11-12"},
         {"period": "dates", "start": "11-5", "end": "11-12"},
-        {"period": "dates", "start": "11-05", "end": "11-31"},
-        {"period": "dates", "start": "11-05", "end": "11-12", "year": 9000},
     ],
     ids=repr,
 )

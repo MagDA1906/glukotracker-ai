@@ -7,6 +7,7 @@ from pydantic import TypeAdapter
 
 from app.services.analytics.data_range import DataRange
 from app.services.assistant.periods import (
+    PERIOD_PARAMETERS,
     AllData,
     Interval,
     LastDays,
@@ -243,19 +244,19 @@ def test_calendar_periods_follow_the_time_zone_and_end_no_later_than_now(
 
 
 @pytest.mark.parametrize(
-    ("now", "timezone", "arguments", "start", "end"),
+    ("now", "timezone", "month", "start", "end"),
     [
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            {"month": 11},
+            11,
             "2026-10-31 23:00",
             "2026-11-30 23:00",
         ),
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            {"month": 1},
+            1,
             "2025-12-31 23:00",
             "2026-01-31 23:00",
         ),
@@ -263,7 +264,7 @@ def test_calendar_periods_follow_the_time_zone_and_end_no_later_than_now(
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            {"month": 12},
+            12,
             "2026-11-30 23:00",
             "2026-12-26 10:30",
         ),
@@ -271,7 +272,7 @@ def test_calendar_periods_follow_the_time_zone_and_end_no_later_than_now(
         (
             "2027-01-05 10:30",
             "Europe/Berlin",
-            {"month": 12},
+            12,
             "2026-11-30 23:00",
             "2026-12-31 23:00",
         ),
@@ -279,37 +280,29 @@ def test_calendar_periods_follow_the_time_zone_and_end_no_later_than_now(
         (
             "2026-11-30 16:00",
             "Asia/Tokyo",
-            {"month": 12},
+            12,
             "2026-11-30 15:00",
             "2026-11-30 16:00",
         ),
         (
             "2026-11-30 16:00",
             "UTC",
-            {"month": 12},
+            12,
             "2025-12-01 00:00",
             "2026-01-01 00:00",
-        ),
-        # The year that was named, even if a later one has begun.
-        (
-            "2026-12-26 10:30",
-            "Europe/Berlin",
-            {"month": 11, "year": 2024},
-            "2024-10-31 23:00",
-            "2024-11-30 23:00",
         ),
         # Both clock changes of 2026.
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            {"month": 3},
+            3,
             "2026-02-28 23:00",
             "2026-03-31 22:00",
         ),
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            {"month": 10},
+            10,
             "2026-09-30 22:00",
             "2026-10-31 23:00",
         ),
@@ -317,16 +310,24 @@ def test_calendar_periods_follow_the_time_zone_and_end_no_later_than_now(
         (
             "2028-12-26 10:30",
             "UTC",
-            {"month": 2},
+            2,
             "2028-02-01 00:00",
             "2028-03-01 00:00",
         ),
     ],
 )
 def test_month_without_a_year_is_the_latest_that_has_begun(
-    now: str, timezone: str, arguments: dict[str, int], start: str, end: str
+    now: str, timezone: str, month: int, start: str, end: str
 ):
-    assert compute_calendar(now, timezone, "month", **arguments) == (start, end)
+    assert compute_calendar(now, timezone, "month", month=month) == (start, end)
+
+
+def test_month_with_a_year_is_not_replaced_by_a_later_one():
+    bounds = compute_calendar(
+        "2026-12-26 10:30", "Europe/Berlin", "month", month=11, year=2024
+    )
+
+    assert bounds == ("2024-10-31 23:00", "2024-11-30 23:00")
 
 
 @pytest.mark.parametrize(
@@ -446,7 +447,7 @@ def test_month_without_a_year_is_the_latest_that_has_begun(
         ),
     ],
 )
-def test_dates_include_the_end_day_and_can_cross_the_year(
+def test_dates_run_from_the_start_day_to_the_end_of_the_end_day_or_now(
     now: str, timezone: str, arguments: dict[str, Any], start: str, end: str
 ):
     assert compute_calendar(now, timezone, "dates", **arguments) == (start, end)
@@ -516,3 +517,9 @@ def test_month_that_begins_before_the_calendar_is_an_error():
     # In UTC this would be in the year 0.
     with pytest.raises(PeriodError, match="year 1"):
         compute_calendar("2026-12-26 10:30", "Asia/Tokyo", "month", month=1, year=1)
+
+
+def test_model_is_offered_exactly_the_periods_that_are_accepted():
+    accepted = PERIOD.json_schema()["discriminator"]["mapping"]
+
+    assert sorted(PERIOD_PARAMETERS["properties"]["period"]["enum"]) == sorted(accepted)
