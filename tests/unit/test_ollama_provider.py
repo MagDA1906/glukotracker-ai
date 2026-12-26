@@ -128,6 +128,34 @@ async def test_text_is_returned_without_the_thinking():
 
 
 @pytest.mark.anyio
+async def test_model_gets_its_thinking_back_with_its_tool_requests() -> None:
+    # Without it the model starts anew after every tool and repeats its requests.
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json=body({"thinking": "Secret thoughts", "tool_calls": [CALL]})
+        )
+
+    ollama = provider(handler)
+    requests = await ollama.complete(QUESTION, [TOOL])
+    assert isinstance(requests, ToolRequests)
+    await ollama.complete([*QUESTION, requests], [TOOL])
+
+    assert sent[1]["messages"][1] == {
+        "role": "assistant",
+        "content": "",
+        "thinking": "Secret thoughts",
+        "tool_calls": [
+            {"function": {"name": "get_dataset_data_range", "arguments": {}}}
+        ],
+    }
+    # So that it cannot get into logs by accident.
+    assert "Secret" not in repr(requests)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("content", ["", "Let me check."])
 async def test_tool_requests_win_over_text(content: str):
     response = body({"content": content, "tool_calls": [CALL]})

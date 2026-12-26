@@ -62,6 +62,7 @@ class _ToolCall(BaseModel):
 
 class _Message(BaseModel):
     content: str = ""
+    thinking: str | None = None
     tool_calls: list[_ToolCall] = []
 
 
@@ -150,10 +151,11 @@ def _to_ollama_message(message: Message) -> dict[str, Any]:
             return {"role": "system", "content": content}
         case UserMessage(content):
             return {"role": "user", "content": content}
-        case ToolRequests(requests):
+        case ToolRequests(requests, thinking):
             return {
                 "role": "assistant",
                 "content": "",
+                **({"thinking": thinking} if thinking else {}),
                 "tool_calls": [
                     {"function": {"name": item.name, "arguments": item.arguments}}
                     for item in requests
@@ -205,7 +207,8 @@ def _to_result(response: _ChatResponse) -> LLMResult:
             tuple(
                 ToolRequest(call.function.name, call.function.arguments)
                 for call in message.tool_calls
-            )
+            ),
+            thinking=message.thinking,
         )
 
     if not message.content.strip():

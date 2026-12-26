@@ -207,7 +207,9 @@ All periods except `all_data`, `last_days` and `last_hours` follow the calendar:
 
 1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
 2. The model receives the messages. It either answers or requests tools.
-3. Requested tools run, their results are added to the messages, and step 2 repeats.
+3. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 2 repeats.
+
+Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
 Each database read is its own short transaction, so no connection is held while the model works.
 
@@ -222,7 +224,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 ### Privacy Boundary
 
-- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions and tool results.
+- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
