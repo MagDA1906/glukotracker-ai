@@ -158,7 +158,33 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 - `app/llm/ollama.py` implements it with Ollama's chat endpoint, without streaming and with temperature 0. Text next to tool requests is ignored.
 - `app/services/assistant/` holds the instructions, the tools and the loop between the model and the tools. It knows only `LLMProvider`. Tools read data through AnalyticsService.
 
-The only tool so far is `get_dataset_data_range`. It takes no arguments and returns `first_measurement_at`, `last_measurement_at` and `measurement_count`. Times are in the time zone of the request, so the model has nothing to convert.
+### Tools
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
+| `get_statistics` | `period`, `n` | `mean`, `minimum`, `maximum`, `measurement_count` |
+
+- Times are in the time zone of the request, so the model has nothing to convert.
+- Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
+- With fewer than 4 measurements in the period, the result of `get_statistics` is only `measurement_count` and `insufficient_data: true`. The other fields are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
+- To compare two periods, the model requests the tool twice. It is instructed to give both values and no difference.
+
+### Periods
+
+The arguments name a period, and the backend (`app/services/assistant/periods.py`) computes its bounds:
+
+| Arguments | Bounds |
+|---|---|
+| `{"period": "all_data"}` | From the first measurement to 15 minutes after the last, but not beyond now. The 15 minutes are the time a measurement is valid for |
+| `{"period": "last_days", "n": 7}` | Exactly `n` × 24 hours back from now, whatever the calendar or clock changes |
+| `{"period": "last_hours", "n": 12}` | Exactly `n` hours back from now |
+
+- Every interval is `[start, end)`. Now is captured once per request, so all tools of a question use the same one. `all_data` uses the Data Range read at the start of the request.
+- The arguments are flat, because the first model did not fill in a nested object reliably.
+- `n` is a positive integer that does not reach back before the year 1. Any other period or value is an argument error for the model and is never guessed or converted.
+- The model is instructed to use `all_data` for a question without a period.
+- `arguments` in `tool_calls` hold the requested `period` and `n`, and the computed `start` and `end`. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
 
 ### Request Flow
 

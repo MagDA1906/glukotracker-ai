@@ -10,6 +10,7 @@ from app.services.analytics.statistics import (
     calculate_statistics,
 )
 from app.services.analytics.time_in_range import (
+    DEFAULT_MAX_GAP,
     TimeInRangeStatistics,
     calculate_time_in_range,
     validate_time_in_range_parameters,
@@ -74,7 +75,7 @@ class AnalyticsService:
         end: datetime,
         lower_bound: Decimal,
         upper_bound: Decimal,
-        max_gap: timedelta = timedelta(minutes=15),
+        max_gap: timedelta = DEFAULT_MAX_GAP,
     ) -> TimeInRangeStatistics:
         # Invalid parameters are reported before a missing Dataset.
         validate_time_in_range_parameters(

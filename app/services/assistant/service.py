@@ -22,12 +22,22 @@ from app.llm.provider import (
 )
 from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
+from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
 from app.services.assistant.errors import ModelCallsUsedUpError
 from app.services.assistant.instructions import build_instructions
+from app.services.assistant.periods import Interval
 from app.services.assistant.tools import (
+    DATA_RANGE_TOOL,
+    STATISTICS_TOOL,
     TOOL_DEFINITIONS,
+    DataRangeRequest,
+    RejectedRequestsError,
+    StatisticsRequest,
+    ValidRequest,
     describe_data_range,
-    find_errors,
+    describe_period,
+    describe_statistics,
+    validate_requests,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,10 +144,15 @@ class AssistantService:
 
             messages.append(reply)
 
-            errors = find_errors(
-                reply.requests, allowance=MAX_TOOL_CALLS - len(tool_calls)
-            )
-            if errors is not None:
+            try:
+                valid_requests = validate_requests(
+                    reply.requests,
+                    allowance=MAX_TOOL_CALLS - len(tool_calls),
+                    now=now,
+                    data_range=data_range,
+                )
+            except RejectedRequestsError as rejection:
+                errors = rejection.errors
                 # Without the names: the model could have put anything there.
                 logger.warning("Tool requests rejected: count=%d", len(errors))
                 messages.extend(
@@ -146,21 +161,64 @@ class AssistantService:
                 )
                 continue
 
-            for request in reply.requests:
+            for request in valid_requests:
                 started = time.monotonic()
-                result = describe_data_range(
-                    await self._get_data_range(dataset_id=dataset_id, user_id=user_id),
-                    timezone,
+                tool_call = await self._run(
+                    request, dataset_id=dataset_id, user_id=user_id, timezone=timezone
                 )
                 logger.info(
                     "Tool finished: name=%s duration=%.2fs",
-                    request.name,
+                    tool_call.name,
                     time.monotonic() - started,
                 )
-                tool_calls.append(ToolCall(request.name, {}, result))
-                messages.append(ToolResultMessage(request.name, json.dumps(result)))
+                tool_calls.append(tool_call)
+                messages.append(
+                    ToolResultMessage(tool_call.name, json.dumps(tool_call.result))
+                )
 
         raise ModelCallsUsedUpError("no model calls left")
+
+    async def _run(
+        self,
+        request: ValidRequest,
+        *,
+        dataset_id: UUID,
+        user_id: UUID,
+        timezone: ZoneInfo,
+    ) -> ToolCall:
+        match request:
+            case DataRangeRequest():
+                data_range = await self._get_data_range(
+                    dataset_id=dataset_id, user_id=user_id
+                )
+                return ToolCall(
+                    name=DATA_RANGE_TOOL.name,
+                    arguments={},
+                    result=describe_data_range(data_range, timezone),
+                )
+            case StatisticsRequest(period, interval):
+                statistics = await self._get_statistics(
+                    interval, dataset_id=dataset_id, user_id=user_id
+                )
+                return ToolCall(
+                    name=STATISTICS_TOOL.name,
+                    arguments=describe_period(period, interval, timezone),
+                    result=describe_statistics(statistics),
+                )
+
+    async def _get_statistics(
+        self, interval: Interval | None, *, dataset_id: UUID, user_id: UUID
+    ) -> GlucoseStatistics:
+        if interval is None:
+            return calculate_statistics([])
+
+        async with self.session.begin():
+            return await self.analytics.get_statistics(
+                dataset_id=dataset_id,
+                user_id=user_id,
+                start=interval.start,
+                end=interval.end,
+            )
 
     async def _get_data_range(self, *, dataset_id: UUID, user_id: UUID) -> DataRange:
         # A short transaction, so that no connection is held between model calls.
