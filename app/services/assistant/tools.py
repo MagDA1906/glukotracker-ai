@@ -38,6 +38,10 @@ STATISTICS_TOOL = ToolDefinition(
     description=(
         "Get the mean, minimum and maximum glucose in mmol/L and the number of"
         " measurements in one period. Call it once for each period."
+        " The result covers the period from start, included, to end, not included."
+        " Never call it if the question is about nights, mornings, other parts of"
+        " the day or days of the week: it cannot filter by them, and values for the"
+        " whole period would be misleading."
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
     parameters=PERIOD_PARAMETERS,
@@ -125,7 +129,8 @@ def _validate(
             )
         except ValidationError:
             raise _RequestError(
-                f"Invalid arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
+                "Invalid arguments. period is only a name, and the other values"
+                f" are separate arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
                 " n is a positive integer. start and end are MM-DD."
             ) from None
         except PeriodError as error:
@@ -150,8 +155,7 @@ def describe_period(
     """
     return {
         **period.model_dump(exclude_none=True),
-        "start": _describe_moment(interval.start if interval else None, timezone),
-        "end": _describe_moment(interval.end if interval else None, timezone),
+        **_describe_bounds(interval, timezone),
     }
 
 
@@ -167,20 +171,39 @@ def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, 
     }
 
 
-def describe_statistics(statistics: GlucoseStatistics) -> dict[str, Any]:
+def describe_statistics(
+    statistics: GlucoseStatistics, interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, Any]:
+    """Give the values with the period they are for, or without them if too few."""
+    period = {**_describe_bounds(interval, timezone), "timezone": timezone.key}
+
     if (
         statistics.count < MIN_MEASUREMENTS
         or statistics.mean is None
         or statistics.minimum is None
         or statistics.maximum is None
     ):
-        return {"measurement_count": statistics.count, "insufficient_data": True}
+        return {
+            **period,
+            "measurement_count": statistics.count,
+            "insufficient_data": True,
+        }
 
     return {
+        **period,
         "mean": _round(statistics.mean),
         "minimum": _round(statistics.minimum),
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
+    }
+
+
+def _describe_bounds(
+    interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, str | None]:
+    return {
+        "start": _describe_moment(interval.start if interval else None, timezone),
+        "end": _describe_moment(interval.end if interval else None, timezone),
     }
 
 

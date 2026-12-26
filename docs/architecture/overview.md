@@ -163,11 +163,11 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 | Tool | Arguments | Result |
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
-| `get_statistics` | a [period](#periods) | `mean`, `minimum`, `maximum`, `measurement_count` |
+| `get_statistics` | a [period](#periods) | `start`, `end`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count` |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
-- With fewer than 4 measurements in the period, the result of `get_statistics` is only `measurement_count` and `insufficient_data: true`. The other fields are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
+- With fewer than 4 measurements in the period, the result of `get_statistics` is only `start`, `end`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
 - To compare two periods, the model requests the tool twice. It is instructed to give both values and no difference.
 
 ### Periods
@@ -188,9 +188,9 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 - Every interval is `[start, end)`. Now is captured once per request, so all tools of a question use the same one. `all_data` uses the Data Range read at the start of the request.
 - The arguments are flat, because the first model did not fill in a nested object reliably.
 - `n` is a positive integer that does not reach back before the year 1. Any other period or value is an argument error for the model and is never guessed or converted.
-- Times of day, such as "at night", are not supported, and the model is instructed to say so.
+- Filters by time of day, such as "at night", or by day of the week are not supported. The model is instructed to say so and to give no values for the whole period instead. Both the instructions and the description of the tool say it, because in trials the instructions alone were not enough. This is still guidance and not a guarantee: the backend does not analyse the question.
 - The model is instructed to use `all_data` for a question without a period.
-- `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
+- `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. The result repeats these bounds and adds the `timezone` of the request, because the model sees only the result. It can then name the year that was chosen and say that a period has not finished: `end` is the bound that was actually used, after cutting at now. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
 
 #### Calendar Rules
 

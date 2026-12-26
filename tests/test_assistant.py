@@ -203,6 +203,13 @@ def statistics(*periods: dict[str, Any]) -> ToolRequests:
 ALL_DATA = {"period": "all_data"}
 
 
+def values(tool_call: dict[str, Any]) -> dict[str, Any]:
+    """The result of statistics without its period."""
+    period = {"start", "end", "timezone"}
+    assert tool_call["result"].keys() >= period
+    return {k: v for k, v in tool_call["result"].items() if k not in period}
+
+
 def measured(*measurements: tuple[datetime, str]) -> list[dict[str, str]]:
     return [
         {"measured_at": measured_at.isoformat(), "value": value}
@@ -221,7 +228,13 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
     response = await ask(client, dataset_id, timezone="Asia/Tokyo")
 
     assert response.status_code == 200
+    bounds = {
+        "start": "2026-11-01T15:30:00+09:00",
+        "end": "2026-12-06T06:30:00+09:00",
+    }
     result = {
+        **bounds,
+        "timezone": "Asia/Tokyo",
         # 29.56 / 4 = 7.39
         "mean": 7.4,
         "minimum": 4.2,
@@ -231,11 +244,7 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
     assert response.json()["tool_calls"] == [
         {
             "name": "get_statistics",
-            "arguments": {
-                "period": "all_data",
-                "start": "2026-11-01T15:30:00+09:00",
-                "end": "2026-12-06T06:30:00+09:00",
-            },
+            "arguments": {"period": "all_data", **bounds},
             "result": result,
         }
     ]
@@ -256,12 +265,8 @@ async def test_half_is_rounded_up(client: AsyncClient, use_provider: UseProvider
 
     response = await ask(client, dataset_id)
 
-    assert response.json()["tool_calls"][0]["result"] == {
-        "mean": 6.5,
-        "minimum": 4.3,
-        "maximum": 8.7,
-        "measurement_count": 4,
-    }
+    result = response.json()["tool_calls"][0]["result"]
+    assert (result["mean"], result["minimum"], result["maximum"]) == (6.5, 4.3, 8.7)
 
 
 @pytest.mark.anyio
@@ -285,13 +290,13 @@ async def test_two_periods_are_compared_at_the_same_now(
 
     assert response.status_code == 200
     first, second, repeated = response.json()["tool_calls"]
-    assert first["result"] == {
+    assert values(first) == {
         "mean": 6.5,
         "minimum": 5.0,
         "maximum": 8.0,
         "measurement_count": 4,
     }
-    assert second["result"] == {
+    assert values(second) == {
         "mean": 8.2,
         "minimum": 5.0,
         "maximum": 15.0,
@@ -328,12 +333,12 @@ async def test_too_few_measurements_give_no_values(
     response = await ask(client, dataset_id)
 
     assert response.status_code == 200
-    expected = {"measurement_count": count, "insufficient_data": True}
+    [tool_call] = response.json()["tool_calls"]
     # Equal dicts: the other fields are absent, not null.
-    assert response.json()["tool_calls"][0]["result"] == expected
+    assert values(tool_call) == {"measurement_count": count, "insufficient_data": True}
     given = provider.calls[1][0][-1]
     assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == expected
+    assert json.loads(given.content) == tool_call["result"]
 
 
 @pytest.mark.anyio
@@ -350,7 +355,13 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
         {
             "name": "get_statistics",
             "arguments": {"period": "all_data", "start": None, "end": None},
-            "result": {"measurement_count": 0, "insufficient_data": True},
+            "result": {
+                "start": None,
+                "end": None,
+                "timezone": "UTC",
+                "measurement_count": 0,
+                "insufficient_data": True,
+            },
         }
     ]
 
@@ -448,6 +459,9 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
             # The bounds replace the days that were requested.
             "arguments": period | {"start": start, "end": end},
             "result": {
+                "start": start,
+                "end": end,
+                "timezone": "Europe/Berlin",
                 "mean": 6.5,
                 "minimum": 5.0,
                 "maximum": 8.0,
@@ -455,6 +469,58 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
             },
         }
     ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "period",
+    [
+        {"period": "this_month"},
+        # The end day has not finished anywhere, whatever the time of the test.
+        {"period": "dates", "start": "01-01", "end": "12-31"},
+        {"period": "last_hours", "n": 5},
+    ],
+    ids=repr,
+)
+async def test_model_is_told_that_an_unfinished_period_ends_now(
+    client: AsyncClient, use_provider: UseProvider, period: dict[str, Any]
+):
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(statistics(period), TextAnswer("Done")))
+    before = datetime.now(UTC)
+
+    response = await ask(client, dataset_id, timezone="Asia/Tokyo")
+
+    after = datetime.now(UTC)
+    [tool_call] = response.json()["tool_calls"]
+    given = provider.calls[1][0][-1]
+    assert isinstance(given, ToolResultMessage)
+    result = json.loads(given.content)
+    assert result == tool_call["result"]
+    assert result["timezone"] == "Asia/Tokyo"
+    end = datetime.fromisoformat(result["end"])
+    assert before <= end <= after
+    assert end.utcoffset() == timedelta(hours=9)
+    # The client sees the same bounds in both places.
+    for bound in ("start", "end"):
+        assert result[bound] == tool_call["arguments"][bound]
+
+
+@pytest.mark.anyio
+async def test_model_is_told_twice_not_to_filter_by_time_of_day(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(TextAnswer("Not supported")))
+
+    await ask(client, dataset_id, question="What was my average at night?")
+
+    # With the instructions alone the real model still gave values at times.
+    [(messages, tools)] = provider.calls
+    assert isinstance(messages[0], SystemMessage)
+    assert "part of the day" in messages[0].content
+    [statistics_tool] = [tool for tool in tools if tool.name == "get_statistics"]
+    assert "parts of the day" in statistics_tool.description
 
 
 @pytest.mark.anyio

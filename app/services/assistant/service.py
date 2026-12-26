@@ -204,7 +204,7 @@ class AssistantService:
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
                     arguments=describe_period(period, interval, timezone),
-                    result=describe_statistics(statistics),
+                    result=describe_statistics(statistics, interval, timezone),
                 )
 
     async def _get_statistics(

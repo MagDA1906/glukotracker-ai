@@ -100,7 +100,9 @@ PERIOD_PARAMETERS: dict[str, Any] = {
                 "dates",
             ],
             "description": (
-                "last_days and last_hours are counted back from the current"
+                "Only the name of the kind. n, month, start, end and year are"
+                " separate arguments next to it."
+                " last_days and last_hours are counted back from the current"
                 " time, not in calendar days. The others follow the calendar;"
                 " weeks begin on Monday. dates is one day or any range of days."
             ),
