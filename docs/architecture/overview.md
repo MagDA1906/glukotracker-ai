@@ -184,7 +184,7 @@ Each database read is its own short transaction, so no connection is held while 
 After `401`, `422` and `404`:
 
 - `502` — the response is unparsable, empty or truncated, the tool request is invalid, or the model calls are used up.
-- `503` — Ollama is unreachable, the model is missing, or Ollama returned an error status.
+- `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned an error status.
 - `504` — a model call exceeded `ASSISTANT_DEADLINE_SECONDS`. The limit applies to each call, not to the whole request.
 
 The settings are described in the [README](../../README.md#assistant). They are read by `app/api/config.py`, so Alembic does not need them. Creating the provider makes no connection, so the API starts without Ollama.

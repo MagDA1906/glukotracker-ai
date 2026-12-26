@@ -50,6 +50,9 @@ def test_settings_replace_the_defaults(project: Path):
 @pytest.mark.parametrize(
     ("name", "value"),
     [
+        ("OLLAMA_BASE_URL", ""),
+        ("OLLAMA_BASE_URL", "127.0.0.1:11434"),
+        ("OLLAMA_BASE_URL", "http://127.0.0.1:port"),
         ("OLLAMA_THINKING", "maybe"),
         ("ASSISTANT_DEADLINE_SECONDS", "soon"),
         ("ASSISTANT_DEADLINE_SECONDS", "0"),

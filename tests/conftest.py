@@ -16,8 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from app.api.dependencies import get_llm_provider
 from app.database.connection import engine
 from app.database.session import get_session
+from app.llm.provider import LLMProvider
 from app.main import app
-from tests.llm import ScriptedProvider, UseProvider
+from tests.llm import UseProvider
 from tests.users import api_client, insert_user
 
 ensure_test_database(engine.url)
@@ -78,9 +79,9 @@ async def anonymous_client(
 
 @pytest.fixture
 def use_provider() -> Generator[UseProvider, None, None]:
-    """Replaces the language model with a scripted one."""
+    """Replaces the language model, usually with a scripted one."""
 
-    def use(provider: ScriptedProvider) -> ScriptedProvider:
+    def use[P: LLMProvider](provider: P) -> P:
         app.dependency_overrides[get_llm_provider] = lambda: provider
         return provider
 

@@ -19,6 +19,7 @@ The application follows a layered structure:
 - `app/api/` — HTTP API and dependencies.
 - `app/models/` — SQLAlchemy models.
 - `app/schemas/` — API schemas.
+- `app/llm/` — language model interface and its Ollama implementation.
 - `app/repositories/` — database access.
 - `app/services/` — application and domain logic.
 - `app/database/` — database configuration and sessions.

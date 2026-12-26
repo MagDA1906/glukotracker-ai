@@ -223,6 +223,19 @@ async def test_unusable_response(content: bytes):
     assert raised.value.__suppress_context__ or raised.value.__context__ is None
 
 
+@pytest.mark.anyio
+async def test_corrupt_compressed_response_is_unusable():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            stream=httpx.ByteStream(b"not gzip"),
+        )
+
+    with pytest.raises(LLMResponseError):
+        await provider(handler).complete(QUESTION, [TOOL])
+
+
 @pytest.fixture
 def local_server() -> Generator[str, None, None]:
     class Handler(BaseHTTPRequestHandler):
