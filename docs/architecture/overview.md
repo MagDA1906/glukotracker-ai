@@ -236,7 +236,7 @@ After `401`, `422` and `404`:
 - `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
 
-Ollama reports a malformed tool request with the status 500, as it does for its own failures. OllamaProvider recognises it by the beginning of the error text, which is not logged. It knows the errors of the parsers for Qwen models. With another family of models, a malformed tool request can still be reported as `503`.
+Ollama reports a malformed tool request with the status 500, as it does for its own failures. OllamaProvider recognises it by the beginning of the error text, which is not logged. It knows the errors of the parsers for Qwen models. With another family of models, a malformed tool request can still be reported as `503`. A tool request that the model did not finish can come back as text with its markup, which is a `502` too. If Ollama drops it and keeps only the text before it, it cannot be told apart from an answer.
 
 The settings are described in the [README](../../README.md#assistant). They are read by `app/api/config.py`, so Alembic does not need them. Creating the provider makes no connection, so the API starts without Ollama.
 

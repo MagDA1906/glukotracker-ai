@@ -33,13 +33,15 @@ CONNECT_TIMEOUT_SECONDS = 5
 
 # Ollama parses the tool requests of a model itself. If that fails, it answers 500,
 # as for its own failures, and only the text of the error tells them apart. These
-# are the errors of its parsers for Qwen models: those of the XML and JSON decoders
-# of Go. Other families of models can have their own.
+# are the errors of its parsers for Qwen models, mostly those of the XML and JSON
+# decoders of Go. Other families of models can have their own.
 MALFORMED_TOOL_REQUEST = re.compile(
     r"XML syntax error|expected element type <|EOF$"
     r"|failed to parse JSON: |invalid character |unexpected end of JSON input"
-    r"|json: cannot unmarshal "
+    r"|json: cannot unmarshal |empty function name$"
 )
+# Ollama returns a tool request that the model did not finish as text.
+TOOL_REQUEST_TAG = "<tool_call>"
 
 
 def _require_json(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -207,5 +209,7 @@ def _to_result(response: _ChatResponse) -> LLMResult:
 
     if not message.content.strip():
         raise LLMResponseError("empty")
+    if TOOL_REQUEST_TAG in message.content:
+        raise LLMResponseError("malformed tool request")
 
     return TextAnswer(message.content)

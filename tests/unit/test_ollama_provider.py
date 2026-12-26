@@ -177,6 +177,7 @@ async def test_error_status_without_json_means_unavailable():
         "failed to parse JSON: unexpected end of JSON input",
         "invalid character '}' looking for beginning of value",
         "unexpected end of JSON input",
+        "empty function name",
         "json: cannot unmarshal string into Go value of type parsers.call",
     ],
 )
@@ -220,6 +221,10 @@ async def test_connection_failure_means_unavailable(error: Exception):
         json.dumps(body({"content": "### The Weaver"}, done_reason="length")).encode(),
         json.dumps(body({"tool_calls": [CALL]}, done_reason="length")).encode(),
         json.dumps(body({"content": "From"}, done=False)).encode(),
+        # What Ollama returns if the model stops inside a tool request.
+        json.dumps(
+            body({"content": "Let me check.<tool_call>\n<function=get_statistics>"})
+        ).encode(),
         json.dumps(body({"tool_calls": [{"function": {}}]})).encode(),
         json.dumps(
             body({"tool_calls": [{"function": {"name": "x", "arguments": {"n": nan}}}]})
@@ -235,6 +240,7 @@ async def test_connection_failure_means_unavailable(error: Exception):
         "truncated text",
         "truncated tool request",
         "unfinished",
+        "unfinished tool request in the text",
         "malformed tool request",
         "argument that JSON cannot express",
     ],
