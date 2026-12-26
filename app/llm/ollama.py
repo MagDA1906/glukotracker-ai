@@ -98,6 +98,8 @@ class OllamaProvider:
                 response = await client.post("/api/chat", json=payload)
         except TimeoutError:
             raise LLMTimeoutError from None
+        except httpx.DecodingError:
+            raise LLMResponseError from None
         except httpx.HTTPError as error:
             raise LLMUnavailableError from error
 

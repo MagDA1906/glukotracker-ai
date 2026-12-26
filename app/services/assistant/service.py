@@ -22,7 +22,7 @@ from app.services.assistant.instructions import build_instructions
 from app.services.assistant.tools import (
     TOOL_DEFINITIONS,
     describe_data_range,
-    is_valid,
+    is_valid_tool_request,
 )
 
 MAX_MODEL_CALLS = 4
@@ -50,6 +50,7 @@ class AssistantService:
         analytics: AnalyticsService,
         provider: LLMProvider,
     ):
+        # The session that analytics reads with: its transactions are opened here.
         self.session = session
         self.analytics = analytics
         self.provider = provider
@@ -76,7 +77,9 @@ class AssistantService:
                 return AssistantAnswer(answer=reply.text, tool_calls=tool_calls)
 
             # Results of the last call could not be given to the model any more.
-            if call == MAX_MODEL_CALLS or not all(map(is_valid, reply.requests)):
+            if call == MAX_MODEL_CALLS or not all(
+                map(is_valid_tool_request, reply.requests)
+            ):
                 break
 
             messages.append(reply)

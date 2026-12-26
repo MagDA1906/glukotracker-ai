@@ -3,6 +3,7 @@
 import math
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -17,6 +18,21 @@ if len(JWT_SECRET.encode()) < MIN_JWT_SECRET_BYTES:
         f"JWT_SECRET must be set to at least {MIN_JWT_SECRET_BYTES} bytes."
         " See .env.example for a command that generates one."
     )
+
+
+def _read_url(name: str, default: str) -> str:
+    value = os.getenv(name, default)
+    try:
+        parts = urlsplit(value)
+        # Reading the port checks it.
+        valid = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+    except ValueError:
+        valid = False
+
+    if not valid:
+        raise RuntimeError(f"{name} must be an http or https address.")
+
+    return value
 
 
 def _read_flag(name: str, default: str) -> bool:
@@ -40,7 +56,7 @@ def _read_seconds(name: str, default: str) -> float:
 
 
 # Whoever runs this server receives the questions and the aggregates.
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+OLLAMA_BASE_URL = _read_url("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
 OLLAMA_THINKING = _read_flag("OLLAMA_THINKING", "true")
 ASSISTANT_DEADLINE_SECONDS = _read_seconds("ASSISTANT_DEADLINE_SECONDS", "120")

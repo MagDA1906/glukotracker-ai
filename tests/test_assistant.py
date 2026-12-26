@@ -9,7 +9,6 @@ import pytest
 from httpx import AsyncClient, MockTransport, Response
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.api.dependencies import get_llm_provider
 from app.llm.ollama import OllamaProvider
 from app.llm.provider import (
     LLMResponseError,
@@ -22,7 +21,6 @@ from app.llm.provider import (
     ToolResultMessage,
     UserMessage,
 )
-from app.main import app
 from tests.llm import ScriptedProvider, UseProvider
 from tests.users import api_client, insert_user
 
@@ -101,6 +99,23 @@ async def test_empty_dataset_has_a_data_range_without_times(
         "last_measurement_at": None,
         "measurement_count": 0,
     }
+
+
+@pytest.mark.anyio
+async def test_time_that_does_not_exist_in_the_time_zone_is_given_in_utc(
+    client: AsyncClient, use_provider: UseProvider
+):
+    # In New York this moment would be before the first year of the calendar.
+    dataset_id = await create_dataset(
+        client, [{"measured_at": "0001-01-01T00:00:00Z", "value": "5.40"}]
+    )
+    use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("Done")))
+
+    response = await ask(client, dataset_id, timezone="America/New_York")
+
+    assert response.status_code == 200
+    result = response.json()["tool_calls"][0]["result"]
+    assert result["first_measurement_at"] == "0001-01-01T00:00:00+00:00"
 
 
 @pytest.mark.anyio
@@ -310,7 +325,7 @@ async def test_there_is_no_fifth_model_call(
     ],
     ids=["unknown tool", "unexpected argument"],
 )
-async def test_invalid_tool_request_is_not_run(
+async def test_invalid_tool_request_ends_the_question(
     client: AsyncClient, use_provider: UseProvider, request_: ToolRequest
 ):
     dataset_id = await create_dataset(client)
@@ -350,6 +365,7 @@ async def test_no_transaction_is_open_while_the_model_works(
 )
 async def test_nothing_private_is_logged(
     client: AsyncClient,
+    use_provider: UseProvider,
     caplog: pytest.LogCaptureFixture,
     capfd: pytest.CaptureFixture[str],
     last_body: dict[str, Any],
@@ -364,20 +380,18 @@ async def test_nothing_private_is_logged(
         },
         last_body,
     ]
-    provider = OllamaProvider(
-        base_url="http://ollama.test",
-        model="qwen3.5:4b",
-        thinking=True,
-        deadline=5,
-        transport=MockTransport(lambda request: Response(200, json=bodies.pop(0))),
+    use_provider(
+        OllamaProvider(
+            base_url="http://ollama.test",
+            model="qwen3.5:4b",
+            thinking=True,
+            deadline=5,
+            transport=MockTransport(lambda request: Response(200, json=bodies.pop(0))),
+        )
     )
-    app.dependency_overrides[get_llm_provider] = lambda: provider
     caplog.set_level(logging.DEBUG)
 
-    try:
-        response = await ask(client, dataset_id, question="PRIVATE-QUESTION")
-    finally:
-        app.dependency_overrides.pop(get_llm_provider)
+    response = await ask(client, dataset_id, question="PRIVATE-QUESTION")
 
     assert response.status_code == status_code
     assert "PRIVATE-THOUGHT" not in response.text

@@ -1,8 +1,9 @@
 """A scripted language model for tests of the assistant."""
 
 from collections.abc import Awaitable, Callable, Sequence
+from typing import Protocol
 
-from app.llm.provider import LLMResult, Message, ToolDefinition
+from app.llm.provider import LLMProvider, LLMResult, Message, ToolDefinition
 
 
 class ScriptedProvider:
@@ -31,4 +32,7 @@ class ScriptedProvider:
         return step
 
 
-UseProvider = Callable[[ScriptedProvider], ScriptedProvider]
+class UseProvider(Protocol):
+    """Makes the API use this provider and returns it."""
+
+    def __call__[P: LLMProvider](self, provider: P) -> P: ...
