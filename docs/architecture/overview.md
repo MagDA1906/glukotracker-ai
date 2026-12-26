@@ -163,11 +163,11 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 | Tool | Arguments | Result |
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
-| `get_statistics` | `period`, `n` | `mean`, `minimum`, `maximum`, `measurement_count` |
+| `get_statistics` | a [period](#periods) | `first_day`, `last_day`, `mean`, `minimum`, `maximum`, `measurement_count`, `start`, `end`, `timezone` |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
-- With fewer than 4 measurements in the period, the result of `get_statistics` is only `measurement_count` and `insufficient_data: true`. The other fields are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
+- With fewer than 4 measurements in the period, the result of `get_statistics` is only `first_day`, `last_day`, `measurement_count`, `insufficient_data: true`, `start`, `end` and `timezone`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
 - To compare two periods, the model requests the tool twice. It is instructed to give both values and no difference.
 
 ### Periods
@@ -179,18 +179,37 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 | `{"period": "all_data"}` | From the first measurement to 15 minutes after the last, but not beyond now. The 15 minutes are the time a measurement is valid for |
 | `{"period": "last_days", "n": 7}` | Exactly `n` × 24 hours back from now, whatever the calendar or clock changes |
 | `{"period": "last_hours", "n": 12}` | Exactly `n` hours back from now |
+| `{"period": "today"}`, `yesterday` | The calendar day |
+| `{"period": "this_week"}`, `previous_week` | From Monday 00:00 to the next Monday 00:00 |
+| `{"period": "this_month"}`, `previous_month` | The calendar month |
+| `{"period": "month", "month": 11, "year": 2026}` | That month. `year` is optional |
+| `{"period": "dates", "start": "11-05", "end": "11-12", "year": 2026}` | From the first day to the last one, which is included. Days are `MM-DD`. `year` is optional and is the year of the start |
 
 - Every interval is `[start, end)`. Now is captured once per request, so all tools of a question use the same one. `all_data` uses the Data Range read at the start of the request.
 - The arguments are flat, because the first model did not fill in a nested object reliably.
 - `n` is a positive integer that does not reach back before the year 1. Any other period or value is an argument error for the model and is never guessed or converted.
+- Filters by time of day, such as "at night", or by day of the week are not supported. The model is instructed to say so and to give no values for the whole period instead. Both the instructions and the description of the tool say it, because in trials the instructions alone were not enough. This is still guidance and not a guarantee: the backend does not analyse the question.
 - The model is instructed to use `all_data` for a question without a period.
-- `arguments` in `tool_calls` hold the requested `period` and `n`, and the computed `start` and `end`. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
+- `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. The result repeats these bounds and adds the `timezone` of the request, because the model sees only the result. It can then name the year that was chosen and say that a period has not finished: `end` is the bound that was actually used, after cutting at now. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
+- `first_day` and `last_day` in the result are the days of the period in the time zone of the request, both included: 14 and 20 December for the week that ends at 21 December 00:00. The model is instructed to name these days. In trials it named the excluded day even with an instruction not to, so the backend computes them too and gives them before the values, with the bounds after the values: the model tends to name the dates it reads first. They are `null` if the bounds are.
+
+#### Calendar Rules
+
+All periods except `all_data`, `last_days` and `last_hours` follow the calendar:
+
+- Bounds are midnights in the time zone of the request, converted to UTC. A day in which clocks change therefore has 23 or 25 hours. If clocks skip midnight, the day begins when they are changed.
+- A period that has not finished is cut at now.
+- Without a year, the latest year is used in which the period begins no later than now. In December 2026, "November" is November 2026 and "January" is January 2026. The model is instructed to give a year only if the question names one.
+- `dates` whose end is before its start ends in the next year.
+- A date that does not exist and a period entirely in the future are argument errors and are never moved. For 29 February without a year the year is chosen first; if it has no such day, that is an error. The model is told to explain this, so the response is a `200`.
 
 ### Request Flow
 
 1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
 2. The model receives the messages. It either answers or requests tools.
-3. Requested tools run, their results are added to the messages, and step 2 repeats.
+3. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 2 repeats.
+
+Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
 Each database read is its own short transaction, so no connection is held while the model works.
 
@@ -205,7 +224,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 ### Privacy Boundary
 
-- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions and tool results.
+- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
@@ -216,9 +235,11 @@ Each database read is its own short transaction, so no connection is held while 
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, or the model calls are used up without an answer.
-- `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned an error status.
+- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, or the model calls are used up without an answer.
+- `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
+
+Ollama reports a malformed tool request with the status 500, as it does for its own failures. OllamaProvider recognises it by the beginning of the error text, which is not logged. It knows the errors of the parsers for Qwen models. With another family of models, a malformed tool request can still be reported as `503`. A tool request that the model did not finish can come back as text with its markup, which is a `502` too. If Ollama drops it and keeps only the text before it, it cannot be told apart from an answer.
 
 The settings are described in the [README](../../README.md#assistant). They are read by `app/api/config.py`, so Alembic does not need them. Creating the provider makes no connection, so the API starts without Ollama.
 

@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -38,6 +38,11 @@ STATISTICS_TOOL = ToolDefinition(
     description=(
         "Get the mean, minimum and maximum glucose in mmol/L and the number of"
         " measurements in one period. Call it once for each period."
+        " The result covers the period from start, included, to end, not included."
+        " first_day and last_day are its days, both included."
+        " Never call it if the question is about nights, mornings, other parts of"
+        " the day or days of the week: it cannot filter by them, and values for the"
+        " whole period would be misleading."
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
     parameters=PERIOD_PARAMETERS,
@@ -83,6 +88,7 @@ def validate_requests(
     *,
     allowance: int,
     now: datetime,
+    timezone: ZoneInfo,
     data_range: DataRange,
 ) -> list[ValidRequest]:
     """Return the requests ready to run, or raise RejectedRequestsError."""
@@ -90,7 +96,9 @@ def validate_requests(
     errors: list[str | None] = []
     for request in requests:
         try:
-            valid.append(_validate(request, now=now, data_range=data_range))
+            valid.append(
+                _validate(request, now=now, timezone=timezone, data_range=data_range)
+            )
             errors.append(None)
         except _RequestError as error:
             errors.append(str(error))
@@ -106,7 +114,7 @@ def validate_requests(
 
 
 def _validate(
-    request: ToolRequest, *, now: datetime, data_range: DataRange
+    request: ToolRequest, *, now: datetime, timezone: ZoneInfo, data_range: DataRange
 ) -> ValidRequest:
     if request.name == DATA_RANGE_TOOL.name:
         if request.arguments:
@@ -117,14 +125,20 @@ def _validate(
     if request.name == STATISTICS_TOOL.name:
         try:
             period = _PERIOD_ADAPTER.validate_python(request.arguments)
-            interval = compute_interval(period, now=now, data_range=data_range)
+            interval = compute_interval(
+                period, now=now, timezone=timezone, data_range=data_range
+            )
         except ValidationError:
             raise _RequestError(
-                f"Invalid arguments. Use one of: {PERIOD_EXAMPLES}."
-                " n is a positive integer."
+                "Invalid arguments. period is only a name, and the other values"
+                f" are separate arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
+                " n is a positive integer. start and end are MM-DD."
             ) from None
         except PeriodError as error:
-            raise _RequestError(f"Invalid arguments. {error}") from None
+            raise _RequestError(
+                f"Invalid arguments. {error} If the question asks for exactly this,"
+                " explain it and do not use another period."
+            ) from None
 
         return StatisticsRequest(period, interval)
 
@@ -135,11 +149,14 @@ def _validate(
 def describe_period(
     period: Period, interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the period as it was requested, and the bounds computed for it."""
+    """Give the period as it was requested, and the bounds computed for it.
+
+    For dates the bounds replace the first and the last day, so that start and end
+    mean the same for every period.
+    """
     return {
-        **period.model_dump(),
-        "start": _describe_moment(interval.start if interval else None, timezone),
-        "end": _describe_moment(interval.end if interval else None, timezone),
+        **period.model_dump(exclude_none=True),
+        **_describe_bounds(interval, timezone),
     }
 
 
@@ -155,20 +172,61 @@ def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, 
     }
 
 
-def describe_statistics(statistics: GlucoseStatistics) -> dict[str, Any]:
+def describe_statistics(
+    statistics: GlucoseStatistics, interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, Any]:
+    """Give the values with the period they are for, or without them if too few.
+
+    The days come first and the bounds last, because the model tends to name the
+    dates it reads first.
+    """
+    days = _describe_days(interval, timezone)
+    bounds = {**_describe_bounds(interval, timezone), "timezone": timezone.key}
+
     if (
         statistics.count < MIN_MEASUREMENTS
         or statistics.mean is None
         or statistics.minimum is None
         or statistics.maximum is None
     ):
-        return {"measurement_count": statistics.count, "insufficient_data": True}
+        return {
+            **days,
+            "measurement_count": statistics.count,
+            "insufficient_data": True,
+            **bounds,
+        }
 
     return {
+        **days,
         "mean": _round(statistics.mean),
         "minimum": _round(statistics.minimum),
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
+        **bounds,
+    }
+
+
+def _describe_bounds(
+    interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, str | None]:
+    return {
+        "start": _describe_moment(interval.start if interval else None, timezone),
+        "end": _describe_moment(interval.end if interval else None, timezone),
+    }
+
+
+def _describe_days(
+    interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, str | None]:
+    """Give the first and the last day, because the model takes end for the last."""
+    if interval is None:
+        return {"first_day": None, "last_day": None}
+
+    # The period is empty at the very moment it begins.
+    last_moment = max(interval.start, interval.end - timedelta.resolution)
+    return {
+        "first_day": _to_timezone(interval.start, timezone).date().isoformat(),
+        "last_day": _to_timezone(last_moment, timezone).date().isoformat(),
     }
 
 
@@ -182,8 +240,12 @@ def _describe_moment(moment: datetime | None, timezone: ZoneInfo) -> str | None:
     if moment is None:
         return None
 
+    return _to_timezone(moment, timezone).isoformat()
+
+
+def _to_timezone(moment: datetime, timezone: ZoneInfo) -> datetime:
     try:
-        return moment.astimezone(timezone).isoformat()
+        return moment.astimezone(timezone)
     except OverflowError:
         # Outside the years 1 to 9999 in this time zone.
-        return moment.astimezone(UTC).isoformat()
+        return moment.astimezone(UTC)

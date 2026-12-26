@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 from collections.abc import Sequence
 from typing import Annotated, Any
@@ -30,6 +31,19 @@ CONTEXT_SIZE = 8192
 # An unreachable server is reported as unavailable long before the deadline.
 CONNECT_TIMEOUT_SECONDS = 5
 
+# Ollama parses the tool requests of a model itself. If that fails, it answers 500,
+# as for its own failures, and only the text of the error tells them apart. These
+# are the errors of its parsers for Qwen models, mostly those of the XML and JSON
+# decoders of Go. Other families of models can have their own.
+MALFORMED_TOOL_REQUEST = re.compile(
+    r"XML syntax error|expected element type <|EOF$"
+    r"|failed to parse JSON: |invalid character |unexpected end of JSON input"
+    r"|json: cannot unmarshal |empty function name$"
+)
+# Ollama returns a tool request that the model did not finish as text. Like the
+# errors above, the tag is that of Qwen models.
+TOOL_REQUEST_TAG = "<tool_call>"
+
 
 def _require_json(arguments: dict[str, Any]) -> dict[str, Any]:
     # The parser accepts NaN and Infinity, but they could not be sent back.
@@ -48,6 +62,7 @@ class _ToolCall(BaseModel):
 
 class _Message(BaseModel):
     content: str = ""
+    thinking: str | None = None
     tool_calls: list[_ToolCall] = []
 
 
@@ -57,6 +72,10 @@ class _ChatResponse(BaseModel):
     done_reason: str | None = None
     prompt_eval_count: int | None = None
     eval_count: int | None = None
+
+
+class _ErrorResponse(BaseModel):
+    error: str
 
 
 class OllamaProvider:
@@ -118,6 +137,8 @@ class OllamaProvider:
         except httpx.HTTPError as error:
             raise LLMUnavailableError(type(error).__name__) from None
 
+        if _is_malformed_tool_request(response):
+            raise LLMResponseError("malformed tool request")
         if not response.is_success:
             raise LLMUnavailableError(f"HTTP {response.status_code}")
 
@@ -130,10 +151,11 @@ def _to_ollama_message(message: Message) -> dict[str, Any]:
             return {"role": "system", "content": content}
         case UserMessage(content):
             return {"role": "user", "content": content}
-        case ToolRequests(requests):
+        case ToolRequests(requests, thinking):
             return {
                 "role": "assistant",
                 "content": "",
+                **({"thinking": thinking} if thinking else {}),
                 "tool_calls": [
                     {"function": {"name": item.name, "arguments": item.arguments}}
                     for item in requests
@@ -152,6 +174,18 @@ def _to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
             "parameters": tool.parameters,
         },
     }
+
+
+def _is_malformed_tool_request(response: httpx.Response) -> bool:
+    if response.status_code != httpx.codes.INTERNAL_SERVER_ERROR:
+        return False
+
+    try:
+        error = _ErrorResponse.model_validate_json(response.content).error
+    except ValidationError:
+        return False
+
+    return MALFORMED_TOOL_REQUEST.match(error) is not None
 
 
 def _parse(content: bytes) -> _ChatResponse:
@@ -173,10 +207,13 @@ def _to_result(response: _ChatResponse) -> LLMResult:
             tuple(
                 ToolRequest(call.function.name, call.function.arguments)
                 for call in message.tool_calls
-            )
+            ),
+            thinking=message.thinking,
         )
 
     if not message.content.strip():
         raise LLMResponseError("empty")
+    if TOOL_REQUEST_TAG in message.content:
+        raise LLMResponseError("malformed tool request")
 
     return TextAnswer(message.content)

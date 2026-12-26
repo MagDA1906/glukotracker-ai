@@ -149,6 +149,7 @@ class AssistantService:
                     reply.requests,
                     allowance=MAX_TOOL_CALLS - len(tool_calls),
                     now=now,
+                    timezone=timezone,
                     data_range=data_range,
                 )
             except RejectedRequestsError as rejection:
@@ -203,7 +204,7 @@ class AssistantService:
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
                     arguments=describe_period(period, interval, timezone),
-                    result=describe_statistics(statistics),
+                    result=describe_statistics(statistics, interval, timezone),
                 )
 
     async def _get_statistics(

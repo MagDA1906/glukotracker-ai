@@ -128,6 +128,33 @@ async def test_text_is_returned_without_the_thinking():
 
 
 @pytest.mark.anyio
+async def test_model_gets_its_thinking_back_with_its_tool_requests() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json=body({"thinking": "Secret thoughts", "tool_calls": [CALL]})
+        )
+
+    ollama = provider(handler)
+    requests = await ollama.complete(QUESTION, [TOOL])
+    assert isinstance(requests, ToolRequests)
+    await ollama.complete([*QUESTION, requests], [TOOL])
+
+    assert sent[1]["messages"][1] == {
+        "role": "assistant",
+        "content": "",
+        "thinking": "Secret thoughts",
+        "tool_calls": [
+            {"function": {"name": "get_dataset_data_range", "arguments": {}}}
+        ],
+    }
+    # So that it cannot get into logs by accident.
+    assert "Secret" not in repr(requests)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("content", ["", "Let me check."])
 async def test_tool_requests_win_over_text(content: str):
     response = body({"content": content, "tool_calls": [CALL]})
@@ -144,12 +171,50 @@ async def test_tool_requests_win_over_text(content: str):
         (404, {"error": "model 'qwen3.5:4b' not found"}),
         (400, {"error": '"qwen3.5:4b" does not support thinking'}),
         (500, {"error": "llama runner process has terminated"}),
+        (500, {"error": 'Post "http://127.0.0.1:52100/completion": EOF'}),
+        (500, {"error": None}),
+        (500, ["XML syntax error"]),
+        (502, {"error": "XML syntax error on line 1: unexpected EOF"}),
         (302, {}),
     ],
 )
 async def test_error_status_means_unavailable(status_code: int, content: Any):
     with pytest.raises(LLMUnavailableError):
         await answering(content, status_code).complete(QUESTION, [TOOL])
+
+
+@pytest.mark.anyio
+async def test_error_status_without_json_means_unavailable():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, content=b"XML syntax error\xff")
+
+    with pytest.raises(LLMUnavailableError):
+        await provider(handler).complete(QUESTION, [TOOL])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Recorded with qwen3.5:4b.
+        "XML syntax error on line 12: element <function> closed by </parameter>",
+        # The others are what the parsers of Qwen models in Ollama 0.40 can return.
+        "expected element type <function> but have <tool>",
+        "EOF",
+        "failed to parse JSON: unexpected end of JSON input",
+        "invalid character '}' looking for beginning of value",
+        "unexpected end of JSON input",
+        "empty function name",
+        "json: cannot unmarshal string into Go value of type parsers.call",
+    ],
+)
+async def test_tool_request_that_ollama_cannot_parse_is_unusable(error: str):
+    # The model is available, but Ollama reports this with the status of a failure.
+    with pytest.raises(LLMResponseError) as raised:
+        await answering({"error": error}, 500).complete(QUESTION, [TOOL])
+
+    # The error of the parser can quote what the model wrote.
+    assert raised.value.reason == "malformed tool request"
 
 
 @pytest.mark.anyio
@@ -183,6 +248,10 @@ async def test_connection_failure_means_unavailable(error: Exception):
         json.dumps(body({"content": "### The Weaver"}, done_reason="length")).encode(),
         json.dumps(body({"tool_calls": [CALL]}, done_reason="length")).encode(),
         json.dumps(body({"content": "From"}, done=False)).encode(),
+        # What Ollama returns if the model stops inside a tool request.
+        json.dumps(
+            body({"content": "Let me check.<tool_call>\n<function=get_statistics>"})
+        ).encode(),
         json.dumps(body({"tool_calls": [{"function": {}}]})).encode(),
         json.dumps(
             body({"tool_calls": [{"function": {"name": "x", "arguments": {"n": nan}}}]})
@@ -198,6 +267,7 @@ async def test_connection_failure_means_unavailable(error: Exception):
         "truncated text",
         "truncated tool request",
         "unfinished",
+        "unfinished tool request in the text",
         "malformed tool request",
         "argument that JSON cannot express",
     ],
