@@ -1,12 +1,28 @@
 """The tools the model may request and the form in which it sees their results."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from pydantic import TypeAdapter, ValidationError
+
 from app.llm.provider import ToolDefinition, ToolRequest
 from app.services.analytics.data_range import DataRange
+from app.services.analytics.statistics import GlucoseStatistics
+from app.services.assistant.periods import (
+    PERIOD_EXAMPLES,
+    PERIOD_PARAMETERS,
+    Interval,
+    Period,
+    PeriodError,
+    compute_interval,
+)
+
+# Fewer would reveal single values. It lowers that risk but does not remove it.
+MIN_MEASUREMENTS = 4
 
 DATA_RANGE_TOOL = ToolDefinition(
     name="get_dataset_data_range",
@@ -17,49 +33,157 @@ DATA_RANGE_TOOL = ToolDefinition(
     parameters={"type": "object", "properties": {}, "additionalProperties": False},
 )
 
-TOOL_DEFINITIONS = (DATA_RANGE_TOOL,)
+STATISTICS_TOOL = ToolDefinition(
+    name="get_statistics",
+    description=(
+        "Get the mean, minimum and maximum glucose in mmol/L and the number of"
+        " measurements in one period. Call it once for each period."
+        f" Examples of arguments: {PERIOD_EXAMPLES}."
+    ),
+    parameters=PERIOD_PARAMETERS,
+)
+
+TOOL_DEFINITIONS = (DATA_RANGE_TOOL, STATISTICS_TOOL)
 
 
-def _find_error(request: ToolRequest) -> str | None:
-    """Explain to the model what is wrong with its request, if anything is."""
-    if request.name != DATA_RANGE_TOOL.name:
-        names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
-        return f"Unknown tool. Available tools: {names}."
-
-    if request.arguments:
-        return "Invalid arguments. This tool takes no arguments."
-
-    return None
+_PERIOD_ADAPTER: TypeAdapter[Period] = TypeAdapter(Period)
 
 
-def find_errors(requests: Sequence[ToolRequest], *, allowance: int) -> list[str] | None:
-    """Return an error for every request if they must not run."""
-    errors = [_find_error(request) for request in requests]
+@dataclass(frozen=True)
+class DataRangeRequest:
+    """A valid request for the Data Range."""
+
+
+@dataclass(frozen=True)
+class StatisticsRequest:
+    """A valid request for statistics, with the bounds of its period."""
+
+    period: Period
+    # None if there is no data that the period could cover.
+    interval: Interval | None
+
+
+ValidRequest = DataRangeRequest | StatisticsRequest
+
+
+class RejectedRequestsError(Exception):
+    """None of the requests may run. There is one error for each of them."""
+
+    def __init__(self, errors: list[str]) -> None:
+        super().__init__("Tool requests rejected")
+        self.errors = errors
+
+
+class _RequestError(ValueError):
+    """Explains to the model what is wrong with its request."""
+
+
+def validate_requests(
+    requests: Sequence[ToolRequest],
+    *,
+    allowance: int,
+    now: datetime,
+    data_range: DataRange,
+) -> list[ValidRequest]:
+    """Return the requests ready to run, or raise RejectedRequestsError."""
+    valid: list[ValidRequest] = []
+    errors: list[str | None] = []
+    for request in requests:
+        try:
+            valid.append(_validate(request, now=now, data_range=data_range))
+            errors.append(None)
+        except _RequestError as error:
+            errors.append(str(error))
+
     if len(requests) > allowance:
         rest = f"Too many requests: {allowance} more can run. Nothing was run."
     elif any(errors):
         rest = "This request is valid but was not run, because another one is not."
     else:
-        return None
+        return valid
 
-    return [error or rest for error in errors]
+    raise RejectedRequestsError([error or rest for error in errors])
+
+
+def _validate(
+    request: ToolRequest, *, now: datetime, data_range: DataRange
+) -> ValidRequest:
+    if request.name == DATA_RANGE_TOOL.name:
+        if request.arguments:
+            raise _RequestError("Invalid arguments. This tool takes no arguments.")
+
+        return DataRangeRequest()
+
+    if request.name == STATISTICS_TOOL.name:
+        try:
+            period = _PERIOD_ADAPTER.validate_python(request.arguments)
+            interval = compute_interval(period, now=now, data_range=data_range)
+        except ValidationError:
+            raise _RequestError(
+                f"Invalid arguments. Use one of: {PERIOD_EXAMPLES}."
+                " n is a positive integer."
+            ) from None
+        except PeriodError as error:
+            raise _RequestError(f"Invalid arguments. {error}") from None
+
+        return StatisticsRequest(period, interval)
+
+    names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
+    raise _RequestError(f"Unknown tool. Available tools: {names}.")
+
+
+def describe_period(
+    period: Period, interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, Any]:
+    """Give the period as it was requested, and the bounds computed for it."""
+    return {
+        **period.model_dump(),
+        "start": _describe_moment(interval.start if interval else None, timezone),
+        "end": _describe_moment(interval.end if interval else None, timezone),
+    }
 
 
 def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, Any]:
-    """Give the times in the User's time zone, so that the model converts nothing."""
-
-    def describe(moment: datetime | None) -> str | None:
-        if moment is None:
-            return None
-
-        try:
-            return moment.astimezone(timezone).isoformat()
-        except OverflowError:
-            # Outside the years 1 to 9999 in this time zone.
-            return moment.astimezone(UTC).isoformat()
-
     return {
-        "first_measurement_at": describe(data_range.first_measurement_at),
-        "last_measurement_at": describe(data_range.last_measurement_at),
+        "first_measurement_at": _describe_moment(
+            data_range.first_measurement_at, timezone
+        ),
+        "last_measurement_at": _describe_moment(
+            data_range.last_measurement_at, timezone
+        ),
         "measurement_count": data_range.measurement_count,
     }
+
+
+def describe_statistics(statistics: GlucoseStatistics) -> dict[str, Any]:
+    if (
+        statistics.count < MIN_MEASUREMENTS
+        or statistics.mean is None
+        or statistics.minimum is None
+        or statistics.maximum is None
+    ):
+        return {"measurement_count": statistics.count, "insufficient_data": True}
+
+    return {
+        "mean": _round(statistics.mean),
+        "minimum": _round(statistics.minimum),
+        "maximum": _round(statistics.maximum),
+        "measurement_count": statistics.count,
+    }
+
+
+def _round(value: Decimal) -> float:
+    """Round to one decimal, so that the model does not have to."""
+    return float(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def _describe_moment(moment: datetime | None, timezone: ZoneInfo) -> str | None:
+    """Give the time in the User's time zone, so that the model converts nothing."""
+    if moment is None:
+        return None
+
+    try:
+        return moment.astimezone(timezone).isoformat()
+    except OverflowError:
+        # Outside the years 1 to 9999 in this time zone.
+        return moment.astimezone(UTC).isoformat()

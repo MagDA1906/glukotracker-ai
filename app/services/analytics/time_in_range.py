@@ -2,6 +2,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+# The time a measurement is valid for, unless the next one comes earlier.
+DEFAULT_MAX_GAP = timedelta(minutes=15)
+
 
 @dataclass(frozen=True)
 class TimeInRangeStatistics:
@@ -36,7 +39,7 @@ def calculate_time_in_range(
     end: datetime,
     lower_bound: Decimal,
     upper_bound: Decimal,
-    max_gap: timedelta = timedelta(minutes=15),
+    max_gap: timedelta = DEFAULT_MAX_GAP,
 ) -> TimeInRangeStatistics:
     validate_time_in_range_parameters(
         start=start,

@@ -169,7 +169,7 @@ async def test_model_receives_the_context_and_tool_results(
     system, question = first_messages
     assert isinstance(system, SystemMessage)
     assert question == UserMessage("Что в данных?")
-    assert [tool.name for tool in tools] == ["get_dataset_data_range"]
+    assert [tool.name for tool in tools] == ["get_dataset_data_range", "get_statistics"]
 
     # Times are given in the User's time zone: the model must not convert them.
     assert "Asia/Tokyo" in system.content
@@ -194,12 +194,211 @@ async def test_model_receives_the_context_and_tool_results(
     }
 
 
+def statistics(*periods: dict[str, Any]) -> ToolRequests:
+    return ToolRequests(
+        tuple(ToolRequest("get_statistics", period) for period in periods)
+    )
+
+
+ALL_DATA = {"period": "all_data"}
+
+
+def measured(*measurements: tuple[datetime, str]) -> list[dict[str, str]]:
+    return [
+        {"measured_at": measured_at.isoformat(), "value": value}
+        for measured_at, value in measurements
+    ]
+
+
+@pytest.mark.anyio
+async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProvider):
+    dataset_id = await create_dataset(
+        client,
+        [*MEASUREMENTS, {"measured_at": "2026-11-20T12:00:00Z", "value": "6.25"}],
+    )
+    provider = use_provider(ScriptedProvider(statistics(ALL_DATA), TextAnswer("7.4")))
+
+    response = await ask(client, dataset_id, timezone="Asia/Tokyo")
+
+    assert response.status_code == 200
+    result = {
+        # 29.56 / 4 = 7.39
+        "mean": 7.4,
+        "minimum": 4.2,
+        "maximum": 11.8,
+        "measurement_count": 4,
+    }
+    assert response.json()["tool_calls"] == [
+        {
+            "name": "get_statistics",
+            "arguments": {
+                "period": "all_data",
+                "start": "2026-11-01T15:30:00+09:00",
+                "end": "2026-12-06T06:30:00+09:00",
+            },
+            "result": result,
+        }
+    ]
+    given = provider.calls[1][0][-1]
+    assert isinstance(given, ToolResultMessage)
+    assert given.tool_name == "get_statistics"
+    assert json.loads(given.content) == result
+
+
+@pytest.mark.anyio
+async def test_half_is_rounded_up(client: AsyncClient, use_provider: UseProvider):
+    moments = [datetime(2026, 11, 1, hour, tzinfo=UTC) for hour in range(4)]
+    values = ["4.25", "6.45", "6.45", "8.65"]
+    dataset_id = await create_dataset(
+        client, measured(*zip(moments, values, strict=True))
+    )
+    use_provider(ScriptedProvider(statistics(ALL_DATA), TextAnswer("Done")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.json()["tool_calls"][0]["result"] == {
+        "mean": 6.5,
+        "minimum": 4.3,
+        "maximum": 8.7,
+        "measurement_count": 4,
+    }
+
+
+@pytest.mark.anyio
+async def test_two_periods_are_compared_at_the_same_now(
+    client: AsyncClient, use_provider: UseProvider
+):
+    now = datetime.now(UTC)
+    recent = [
+        (now - timedelta(hours=hours), value)
+        for hours, value in [(1, "5.00"), (2, "6.00"), (3, "7.00"), (4, "8.00")]
+    ]
+    # Older than 24 hours, whatever the calendar day.
+    older = (now - timedelta(hours=25), "15.00")
+    dataset_id = await create_dataset(client, measured(older, *recent))
+    day, week = {"period": "last_hours", "n": 24}, {"period": "last_days", "n": 7}
+    use_provider(
+        ScriptedProvider(statistics(day, week), statistics(day), TextAnswer("Done"))
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    first, second, repeated = response.json()["tool_calls"]
+    assert first["result"] == {
+        "mean": 6.5,
+        "minimum": 5.0,
+        "maximum": 8.0,
+        "measurement_count": 4,
+    }
+    assert second["result"] == {
+        "mean": 8.2,
+        "minimum": 5.0,
+        "maximum": 15.0,
+        "measurement_count": 5,
+    }
+    assert first["arguments"].items() >= day.items()
+    assert second["arguments"].items() >= week.items()
+    end = datetime.fromisoformat(first["arguments"]["end"])
+    assert now <= end <= datetime.now(UTC)
+    for call, length in [(first, timedelta(days=1)), (second, timedelta(days=7))]:
+        assert datetime.fromisoformat(call["arguments"]["end"]) == end
+        start = datetime.fromisoformat(call["arguments"]["start"])
+        assert end - start == length
+    # Another model call later, now is still the same.
+    assert repeated == first
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("count", [0, 1, 3])
+async def test_too_few_measurements_give_no_values(
+    client: AsyncClient, use_provider: UseProvider, count: int
+):
+    now = datetime.now(UTC)
+    inside = [(now - timedelta(hours=hours), "5.55") for hours in range(1, count + 1)]
+    # Neither of these lifts the count to 4.
+    outside = [(now - timedelta(hours=25), "5.55"), (now + timedelta(hours=1), "5.55")]
+    dataset_id = await create_dataset(client, measured(*inside, *outside))
+    provider = use_provider(
+        ScriptedProvider(
+            statistics({"period": "last_days", "n": 1}), TextAnswer("Not enough data")
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    expected = {"measurement_count": count, "insufficient_data": True}
+    # Equal dicts: the other fields are absent, not null.
+    assert response.json()["tool_calls"][0]["result"] == expected
+    given = provider.calls[1][0][-1]
+    assert isinstance(given, ToolResultMessage)
+    assert json.loads(given.content) == expected
+
+
+@pytest.mark.anyio
+async def test_all_data_of_an_empty_dataset_is_insufficient(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client)
+    use_provider(ScriptedProvider(statistics(ALL_DATA), TextAnswer("No data")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert response.json()["tool_calls"] == [
+        {
+            "name": "get_statistics",
+            "arguments": {"period": "all_data", "start": None, "end": None},
+            "result": {"measurement_count": 0, "insufficient_data": True},
+        }
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"period": None},
+        {"period": {"kind": "all_data"}},
+        {"n": 7},
+        {"period": "last_week"},
+        {"period": "last_days"},
+        {"period": "last_days", "n": 0},
+        {"period": "last_hours", "n": -1},
+        {"period": "last_days", "n": 1.5},
+        {"period": "last_days", "n": "7"},
+        {"period": "last_days", "n": True},
+        {"period": "last_days", "n": 10**30},
+        {"period": "all_data", "n": 7},
+        {"period": "all_data", "dataset_id": "x"},
+    ],
+    ids=repr,
+)
+async def test_invalid_period_is_not_guessed(
+    client: AsyncClient, use_provider: UseProvider, arguments: dict[str, Any]
+):
+    dataset_id = await create_dataset(client)
+    invalid = ToolRequests((ToolRequest("get_statistics", arguments),))
+    provider = use_provider(ScriptedProvider(invalid, TextAnswer("Not supported")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert response.json()["tool_calls"] == []
+    messages, _ = provider.calls[1]
+    [error] = errors_given(messages)
+    assert "Invalid arguments" in error
+
+
 @pytest.mark.anyio
 async def test_model_receives_no_identifiers_names_or_glucose_values(
     connection: AsyncConnection, use_provider: UseProvider
 ):
     user_id = await insert_user(connection)
-    provider = use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("Done")))
+    provider = use_provider(
+        ScriptedProvider(DATA_RANGE, statistics(ALL_DATA), TextAnswer("Done"))
+    )
     async with api_client(user_id) as client:
         dataset_id = await create_dataset(client, MEASUREMENTS, name="Ada's sensor")
         assert (await ask(client, dataset_id)).status_code == 200
@@ -356,8 +555,9 @@ def errors_given(messages: list[Message]) -> list[str]:
     [
         (ToolRequest("drop_dataset", {}), "get_dataset_data_range"),
         (ToolRequest("get_dataset_data_range", {"dataset_id": "x"}), "arguments"),
+        (ToolRequest("get_statistics", {}), "all_data"),
     ],
-    ids=["unknown tool", "unexpected argument"],
+    ids=["unknown tool", "unexpected argument", "missing argument"],
 )
 async def test_model_can_correct_invalid_requests(
     client: AsyncClient,
