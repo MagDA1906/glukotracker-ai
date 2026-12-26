@@ -3,10 +3,10 @@
 The response bodies are shortened recordings of Ollama 0.40 with qwen3.5:4b.
 """
 
-import asyncio
 import json
 from collections.abc import Callable, Generator
 from http.server import BaseHTTPRequestHandler
+from math import nan
 from socketserver import TCPServer
 from threading import Thread
 from typing import Any
@@ -17,7 +17,6 @@ import pytest
 from app.llm.ollama import OllamaProvider
 from app.llm.provider import (
     LLMResponseError,
-    LLMTimeoutError,
     LLMUnavailableError,
     SystemMessage,
     TextAnswer,
@@ -50,14 +49,11 @@ CALL = {
 }
 
 
-def provider(
-    handler: Callable[[httpx.Request], Any], deadline: float = 5
-) -> OllamaProvider:
+def provider(handler: Callable[[httpx.Request], Any]) -> OllamaProvider:
     return OllamaProvider(
         base_url="http://ollama.test:11434",
         model="qwen3.5:4b",
         thinking=True,
-        deadline=deadline,
         transport=httpx.MockTransport(handler),
     )
 
@@ -175,16 +171,6 @@ async def test_connection_failure_means_unavailable(error: Exception):
 
 
 @pytest.mark.anyio
-async def test_model_call_is_limited_by_the_deadline():
-    async def handler(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(30)
-        return httpx.Response(200, json=TEXT)
-
-    with pytest.raises(LLMTimeoutError):
-        await provider(handler, deadline=0.05).complete(QUESTION, [TOOL])
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize(
     "content",
     [
@@ -198,6 +184,9 @@ async def test_model_call_is_limited_by_the_deadline():
         json.dumps(body({"tool_calls": [CALL]}, done_reason="length")).encode(),
         json.dumps(body({"content": "From"}, done=False)).encode(),
         json.dumps(body({"tool_calls": [{"function": {}}]})).encode(),
+        json.dumps(
+            body({"tool_calls": [{"function": {"name": "x", "arguments": {"n": nan}}}]})
+        ).encode(),
     ],
     ids=[
         "not JSON",
@@ -210,6 +199,7 @@ async def test_model_call_is_limited_by_the_deadline():
         "truncated tool request",
         "unfinished",
         "malformed tool request",
+        "argument that JSON cannot express",
     ],
 )
 async def test_unusable_response(content: bytes):
@@ -272,8 +262,6 @@ async def test_proxy_settings_of_the_system_are_ignored(
     monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.delenv("no_proxy", raising=False)
 
-    ollama = OllamaProvider(
-        base_url=local_server, model="qwen3.5:4b", thinking=True, deadline=5
-    )
+    ollama = OllamaProvider(base_url=local_server, model="qwen3.5:4b", thinking=True)
 
     assert await ollama.complete(QUESTION, [TOOL]) == TextAnswer("From 1 November.")

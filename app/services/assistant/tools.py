@@ -1,5 +1,6 @@
 """The tools the model may request and the form in which it sees their results."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -19,9 +20,29 @@ DATA_RANGE_TOOL = ToolDefinition(
 TOOL_DEFINITIONS = (DATA_RANGE_TOOL,)
 
 
-def is_valid_tool_request(request: ToolRequest) -> bool:
-    """Whether the request names an existing tool and only arguments it takes."""
-    return request.name == DATA_RANGE_TOOL.name and not request.arguments
+def _find_error(request: ToolRequest) -> str | None:
+    """Explain to the model what is wrong with its request, if anything is."""
+    if request.name != DATA_RANGE_TOOL.name:
+        names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
+        return f"Unknown tool. Available tools: {names}."
+
+    if request.arguments:
+        return "Invalid arguments. This tool takes no arguments."
+
+    return None
+
+
+def find_errors(requests: Sequence[ToolRequest], *, allowance: int) -> list[str] | None:
+    """Return an error for every request if they must not run."""
+    errors = [_find_error(request) for request in requests]
+    if len(requests) > allowance:
+        rest = f"Too many requests: {allowance} more can run. Nothing was run."
+    elif any(errors):
+        rest = "This request is valid but was not run, because another one is not."
+    else:
+        return None
+
+    return [error or rest for error in errors]
 
 
 def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, Any]:

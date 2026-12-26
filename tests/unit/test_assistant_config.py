@@ -12,11 +12,11 @@ SECRET = "x" * 32
 SHOW_SETTINGS = """
 import json
 import app.main
-from app.api.dependencies import get_llm_provider
+from app.api.dependencies import get_assistant_deadline, get_llm_provider
 
 provider = get_llm_provider()
 print(json.dumps([
-    provider.base_url, provider.model, provider.thinking, provider.deadline
+    provider.base_url, provider.model, provider.thinking, get_assistant_deadline()
 ]))
 """
 

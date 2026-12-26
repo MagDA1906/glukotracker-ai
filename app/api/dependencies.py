@@ -87,16 +87,22 @@ def get_llm_provider() -> LLMProvider:
         base_url=OLLAMA_BASE_URL,
         model=OLLAMA_MODEL,
         thinking=OLLAMA_THINKING,
-        deadline=ASSISTANT_DEADLINE_SECONDS,
     )
+
+
+def get_assistant_deadline() -> float:
+    return ASSISTANT_DEADLINE_SECONDS
 
 
 def get_assistant_service(
     session: AsyncSession = Depends(get_session),
     analytics: AnalyticsService = Depends(get_analytics_service),
     provider: LLMProvider = Depends(get_llm_provider),
+    deadline: float = Depends(get_assistant_deadline),
 ) -> AssistantService:
-    return AssistantService(session=session, analytics=analytics, provider=provider)
+    return AssistantService(
+        session=session, analytics=analytics, provider=provider, deadline=deadline
+    )
 
 
 def get_user_repository(

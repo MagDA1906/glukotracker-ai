@@ -1,14 +1,15 @@
-import asyncio
+import json
+import logging
+import time
 from collections.abc import Sequence
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import AfterValidator, BaseModel, ValidationError
 
 from app.llm.provider import (
     LLMResponseError,
     LLMResult,
-    LLMTimeoutError,
     LLMUnavailableError,
     Message,
     SystemMessage,
@@ -20,6 +21,8 @@ from app.llm.provider import (
     UserMessage,
 )
 
+logger = logging.getLogger(__name__)
+
 # Tokens for the whole exchange, thinking included. Ollama's own default depends
 # on the machine, and it silently drops the beginning of a longer exchange.
 CONTEXT_SIZE = 8192
@@ -28,9 +31,15 @@ CONTEXT_SIZE = 8192
 CONNECT_TIMEOUT_SECONDS = 5
 
 
+def _require_json(arguments: dict[str, Any]) -> dict[str, Any]:
+    # The parser accepts NaN and Infinity, but they could not be sent back.
+    json.dumps(arguments, allow_nan=False)
+    return arguments
+
+
 class _Function(BaseModel):
     name: str
-    arguments: dict[str, Any]
+    arguments: Annotated[dict[str, Any], AfterValidator(_require_json)]
 
 
 class _ToolCall(BaseModel):
@@ -46,6 +55,8 @@ class _ChatResponse(BaseModel):
     message: _Message
     done: bool
     done_reason: str | None = None
+    prompt_eval_count: int | None = None
+    eval_count: int | None = None
 
 
 class OllamaProvider:
@@ -57,18 +68,17 @@ class OllamaProvider:
         base_url: str,
         model: str,
         thinking: bool,
-        deadline: float,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.base_url = base_url
         self.model = model
         self.thinking = thinking
-        self.deadline = deadline
         self.transport = transport
 
     async def complete(
         self, messages: Sequence[Message], tools: Sequence[ToolDefinition]
     ) -> LLMResult:
+        started = time.monotonic()
         content = await self._chat(
             {
                 "model": self.model,
@@ -80,31 +90,36 @@ class OllamaProvider:
             }
         )
 
-        return _to_result(content)
+        response = _parse(content)
+        # Before the result is checked: the counts help to explain a truncated one.
+        logger.info(
+            "Model call finished: duration=%.2fs prompt_tokens=%s output_tokens=%s",
+            time.monotonic() - started,
+            response.prompt_eval_count,
+            response.eval_count,
+        )
+
+        return _to_result(response)
 
     async def _chat(self, payload: dict[str, Any]) -> bytes:
         try:
-            # The timeouts of httpx limit single reads, not the whole call.
-            async with (
-                asyncio.timeout(self.deadline),
-                httpx.AsyncClient(
-                    base_url=self.base_url,
-                    # Questions must not go through a proxy of the system.
-                    trust_env=False,
-                    timeout=httpx.Timeout(None, connect=CONNECT_TIMEOUT_SECONDS),
-                    transport=self.transport,
-                ) as client,
-            ):
+            async with httpx.AsyncClient(
+                base_url=self.base_url,
+                # Questions must not go through a proxy of the system.
+                trust_env=False,
+                # The caller limits the whole call.
+                timeout=httpx.Timeout(None, connect=CONNECT_TIMEOUT_SECONDS),
+                transport=self.transport,
+            ) as client:
                 response = await client.post("/api/chat", json=payload)
-        except TimeoutError:
-            raise LLMTimeoutError from None
-        except httpx.DecodingError:
-            raise LLMResponseError from None
+        # Messages of these errors can quote the response, so only the type is kept.
+        except httpx.DecodingError as error:
+            raise LLMResponseError(type(error).__name__) from None
         except httpx.HTTPError as error:
-            raise LLMUnavailableError from error
+            raise LLMUnavailableError(type(error).__name__) from None
 
         if not response.is_success:
-            raise LLMUnavailableError
+            raise LLMUnavailableError(f"HTTP {response.status_code}")
 
         return response.content
 
@@ -139,15 +154,17 @@ def _to_ollama_tool(tool: ToolDefinition) -> dict[str, Any]:
     }
 
 
-def _to_result(content: bytes) -> LLMResult:
+def _parse(content: bytes) -> _ChatResponse:
     try:
-        response = _ChatResponse.model_validate_json(content)
-    except ValidationError:
+        return _ChatResponse.model_validate_json(content)
+    except ValidationError as error:
         # The original error quotes the response, which must not reach the logs.
-        raise LLMResponseError from None
+        raise LLMResponseError(type(error).__name__) from None
 
+
+def _to_result(response: _ChatResponse) -> LLMResult:
     if not response.done or response.done_reason == "length":
-        raise LLMResponseError
+        raise LLMResponseError("truncated")
 
     message = response.message
     # Text next to tool requests is a comment, not the answer.
@@ -160,6 +177,6 @@ def _to_result(content: bytes) -> LLMResult:
         )
 
     if not message.content.strip():
-        raise LLMResponseError
+        raise LLMResponseError("empty")
 
     return TextAnswer(message.content)

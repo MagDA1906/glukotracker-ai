@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 
 @dataclass(frozen=True)
@@ -53,21 +53,33 @@ Message = SystemMessage | UserMessage | ToolRequests | ToolResultMessage
 LLMResult = TextAnswer | ToolRequests
 
 
-class LLMUnavailableError(Exception):
-    def __init__(self) -> None:
-        super().__init__("Language model is unavailable")
+class LLMError(Exception):
+    """No answer from the model. It says where that failed, for the logs."""
+
+    message: ClassVar[str]
+    stage: ClassVar[str]
+
+    def __init__(self, reason: str) -> None:
+        """The reason is logged, so it must not quote what was sent or received."""
+        super().__init__(self.message)
+        self.reason = reason
 
 
-class LLMTimeoutError(Exception):
-    def __init__(self) -> None:
-        super().__init__("Language model did not answer in time")
+class LLMUnavailableError(LLMError):
+    message = "Language model is unavailable"
+    stage = "connection"
 
 
-class LLMResponseError(Exception):
+class LLMTimeoutError(LLMError):
+    message = "Language model did not answer in time"
+    stage = "timeout"
+
+
+class LLMResponseError(LLMError):
     """The model answered, but the answer cannot be used."""
 
-    def __init__(self) -> None:
-        super().__init__("Language model gave no usable answer")
+    message = "Language model gave no usable answer"
+    stage = "response parsing"
 
 
 class LLMProvider(Protocol):
@@ -76,6 +88,7 @@ class LLMProvider(Protocol):
     ) -> LLMResult:
         """Return the model's next step: a text answer or tool requests.
 
-        Raises LLMUnavailableError, LLMTimeoutError or LLMResponseError.
+        Raises LLMUnavailableError, LLMTimeoutError or LLMResponseError. The caller
+        limits the time by cancelling the call, so no own limit or retry is needed.
         """
         ...

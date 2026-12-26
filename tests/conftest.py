@@ -13,12 +13,12 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from app.api.dependencies import get_llm_provider
+from app.api.dependencies import get_assistant_deadline, get_llm_provider
 from app.database.connection import engine
 from app.database.session import get_session
 from app.llm.provider import LLMProvider
 from app.main import app
-from tests.llm import UseProvider
+from tests.llm import UseDeadline, UseProvider
 from tests.users import api_client, insert_user
 
 ensure_test_database(engine.url)
@@ -87,3 +87,14 @@ def use_provider() -> Generator[UseProvider, None, None]:
 
     yield use
     app.dependency_overrides.pop(get_llm_provider, None)
+
+
+@pytest.fixture
+def use_deadline() -> Generator[UseDeadline, None, None]:
+    """Replaces the time limit of a question."""
+
+    def use(seconds: float) -> None:
+        app.dependency_overrides[get_assistant_deadline] = lambda: seconds
+
+    yield use
+    app.dependency_overrides.pop(get_assistant_deadline, None)
