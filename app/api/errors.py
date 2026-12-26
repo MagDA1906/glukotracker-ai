@@ -6,12 +6,14 @@ from app.llm.provider import (
     LLMTimeoutError,
     LLMUnavailableError,
 )
+from app.services.assistant.errors import ModelCallsUsedUpError
 from app.services.errors import DatasetNotFoundError
 
 # Domain errors that mean the same for every endpoint.
 STATUS_CODES: dict[type[Exception], int] = {
     DatasetNotFoundError: status.HTTP_404_NOT_FOUND,
     LLMResponseError: status.HTTP_502_BAD_GATEWAY,
+    ModelCallsUsedUpError: status.HTTP_502_BAD_GATEWAY,
     LLMUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     LLMTimeoutError: status.HTTP_504_GATEWAY_TIMEOUT,
 }

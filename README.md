@@ -73,7 +73,9 @@ Optional settings, from the environment or `.env`:
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Address of the Ollama server |
 | `OLLAMA_MODEL` | `qwen3.5:4b` | Installed model that supports tools |
 | `OLLAMA_THINKING` | `true` | Let the model think first: slower but more reliable. Set `false` for a model without thinking |
-| `ASSISTANT_DEADLINE_SECONDS` | `120` | Time limit of each model call |
+| `ASSISTANT_DEADLINE_SECONDS` | `120` | Time limit of a whole question, including all model calls and tools |
+
+The API logs to standard error which stage of a question failed, without its content. See the [architecture overview](docs/architecture/overview.md#logging).
 
 **`OLLAMA_BASE_URL` is a trust boundary.** Whoever runs that server receives the questions as written and aggregates of health data. With the default address they stay on this machine. Set another one only if you trust its operator and the network in between, and use HTTPS. Proxy settings of the system are ignored for this connection.
 

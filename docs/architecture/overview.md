@@ -166,9 +166,16 @@ The only tool so far is `get_dataset_data_range`. It takes no arguments and retu
 2. The model receives the messages. It either answers or requests tools.
 3. Requested tools run, their results are added to the messages, and step 2 repeats.
 
-At most 4 model calls are made. Tools requested by the fourth are not run. A request for an unknown tool or with unexpected arguments ends the question with `502`, and no tool of that batch runs.
-
 Each database read is its own short transaction, so no connection is held while the model works.
+
+### Limits
+
+- At most 4 model calls are made. Tools requested by the fourth are not run, and the question ends with `502`.
+- At most 8 tools run per question.
+- The tools requested in one model call run all together or not at all. An unknown tool, invalid arguments in any request, or more requests than the remaining allowance reject all of them.
+- After a rejection the model receives an error for every request and can correct itself. Rejected requests use up a model call but no tool allowance, and do not appear in `tool_calls`.
+- `ASSISTANT_DEADLINE_SECONDS` (120 by default) limits the whole question: the first read of the Data Range, waiting in Ollama's queue, all model calls and all tools. AssistantService enforces it by cancelling whatever is running, so providers need no limit of their own.
+- Nothing is retried automatically.
 
 ### Privacy Boundary
 
@@ -176,18 +183,33 @@ Each database read is its own short transaction, so no connection is held while 
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
-- Questions, answers, tool results and the model's thinking are not logged. Validation errors do not repeat the question, and errors do not include provider details.
+- Nothing of this is logged, see [Logging](#logging). Validation errors do not repeat the question, and errors do not include provider details.
 - The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing.
 
 ### Errors
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, the tool request is invalid, or the model calls are used up.
+- `502` — the response is unparsable, empty or truncated, or the model calls are used up without an answer.
 - `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned an error status.
-- `504` — a model call exceeded `ASSISTANT_DEADLINE_SECONDS`. The limit applies to each call, not to the whole request.
+- `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
 
 The settings are described in the [README](../../README.md#assistant). They are read by `app/api/config.py`, so Alembic does not need them. Creating the provider makes no connection, so the API starts without Ollama.
+
+### Logging
+
+| Message | Content |
+|---|---|
+| `Model call finished` | duration, prompt and output tokens |
+| `Tool finished` | tool name, duration |
+| `Tool requests rejected` | number of rejected requests |
+| `Question answered` | duration |
+| `Question failed` | stage, error type, reason, duration |
+
+- The stage is `connection`, `timeout`, `response parsing` or `limits` (the model calls are used up). The reason is an error class, an HTTP status or a fixed text.
+- Questions, answers, thinking, tool arguments, tool results and provider bodies are never logged. Names of unknown tools are not logged either, because the model could have put anything there.
+- Errors of the HTTP client can quote the response. Only their type is kept, and debug messages of `httpcore` are switched off.
+- `app/api/logs.py` sends messages of the application to standard error from level `INFO`, unless whoever starts the API has configured logging.
 
 ## 8. Database
 

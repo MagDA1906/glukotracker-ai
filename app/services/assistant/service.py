@@ -1,4 +1,7 @@
+import asyncio
 import json
+import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -8,8 +11,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.llm.provider import (
+    LLMError,
     LLMProvider,
-    LLMResponseError,
+    LLMTimeoutError,
     Message,
     SystemMessage,
     TextAnswer,
@@ -18,14 +22,18 @@ from app.llm.provider import (
 )
 from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
+from app.services.assistant.errors import ModelCallsUsedUpError
 from app.services.assistant.instructions import build_instructions
 from app.services.assistant.tools import (
     TOOL_DEFINITIONS,
     describe_data_range,
-    is_valid_tool_request,
+    find_errors,
 )
 
+logger = logging.getLogger(__name__)
+
 MAX_MODEL_CALLS = 4
+MAX_TOOL_CALLS = 8
 
 
 @dataclass(frozen=True)
@@ -49,13 +57,57 @@ class AssistantService:
         session: AsyncSession,
         analytics: AnalyticsService,
         provider: LLMProvider,
+        deadline: float,
     ):
         # The session that analytics reads with: its transactions are opened here.
         self.session = session
         self.analytics = analytics
         self.provider = provider
+        # Seconds for the whole question: every model call and every tool.
+        self.deadline = deadline
 
     async def ask(
+        self, *, dataset_id: UUID, user_id: UUID, question: str, timezone: ZoneInfo
+    ) -> AssistantAnswer:
+        started = time.monotonic()
+        try:
+            answer = await self._answer_in_time(
+                dataset_id=dataset_id,
+                user_id=user_id,
+                question=question,
+                timezone=timezone,
+            )
+        except LLMError as error:
+            logger.warning(
+                "Question failed: stage=%s error=%s reason=%s duration=%.2fs",
+                error.stage,
+                type(error).__name__,
+                error.reason,
+                time.monotonic() - started,
+            )
+            raise
+
+        logger.info("Question answered: duration=%.2fs", time.monotonic() - started)
+        return answer
+
+    async def _answer_in_time(
+        self, *, dataset_id: UUID, user_id: UUID, question: str, timezone: ZoneInfo
+    ) -> AssistantAnswer:
+        try:
+            async with asyncio.timeout(self.deadline) as deadline:
+                return await self._answer(
+                    dataset_id=dataset_id,
+                    user_id=user_id,
+                    question=question,
+                    timezone=timezone,
+                )
+        except Exception:
+            # An interrupted query can end with an error of the database instead.
+            if deadline.expired():
+                raise LLMTimeoutError("deadline exceeded") from None
+            raise
+
+    async def _answer(
         self, *, dataset_id: UUID, user_id: UUID, question: str, timezone: ZoneInfo
     ) -> AssistantAnswer:
         now = datetime.now(UTC)
@@ -77,21 +129,38 @@ class AssistantService:
                 return AssistantAnswer(answer=reply.text, tool_calls=tool_calls)
 
             # Results of the last call could not be given to the model any more.
-            if call == MAX_MODEL_CALLS or not all(
-                map(is_valid_tool_request, reply.requests)
-            ):
+            if call == MAX_MODEL_CALLS:
                 break
 
             messages.append(reply)
+
+            errors = find_errors(
+                reply.requests, allowance=MAX_TOOL_CALLS - len(tool_calls)
+            )
+            if errors is not None:
+                # Without the names: the model could have put anything there.
+                logger.warning("Tool requests rejected: count=%d", len(errors))
+                messages.extend(
+                    ToolResultMessage(request.name, json.dumps({"error": error}))
+                    for request, error in zip(reply.requests, errors, strict=True)
+                )
+                continue
+
             for request in reply.requests:
+                started = time.monotonic()
                 result = describe_data_range(
                     await self._get_data_range(dataset_id=dataset_id, user_id=user_id),
                     timezone,
                 )
+                logger.info(
+                    "Tool finished: name=%s duration=%.2fs",
+                    request.name,
+                    time.monotonic() - started,
+                )
                 tool_calls.append(ToolCall(request.name, {}, result))
                 messages.append(ToolResultMessage(request.name, json.dumps(result)))
 
-        raise LLMResponseError
+        raise ModelCallsUsedUpError("no model calls left")
 
     async def _get_data_range(self, *, dataset_id: UUID, user_id: UUID) -> DataRange:
         # A short transaction, so that no connection is held between model calls.

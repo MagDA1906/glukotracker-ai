@@ -36,3 +36,9 @@ class UseProvider(Protocol):
     """Makes the API use this provider and returns it."""
 
     def __call__[P: LLMProvider](self, provider: P) -> P: ...
+
+
+class UseDeadline(Protocol):
+    """Makes the API stop a question after this many seconds."""
+
+    def __call__(self, seconds: float) -> None: ...

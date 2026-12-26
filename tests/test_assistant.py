@@ -1,12 +1,22 @@
+import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from httpx import AsyncClient, MockTransport, Response
+from httpx import (
+    AsyncClient,
+    ByteStream,
+    ConnectError,
+    MockTransport,
+    Request,
+    Response,
+)
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.llm.ollama import OllamaProvider
@@ -14,6 +24,7 @@ from app.llm.provider import (
     LLMResponseError,
     LLMTimeoutError,
     LLMUnavailableError,
+    Message,
     SystemMessage,
     TextAnswer,
     ToolRequest,
@@ -21,7 +32,7 @@ from app.llm.provider import (
     ToolResultMessage,
     UserMessage,
 )
-from tests.llm import ScriptedProvider, UseProvider
+from tests.llm import ScriptedProvider, UseDeadline, UseProvider
 from tests.users import api_client, insert_user
 
 DATASETS = "/api/v1/datasets"
@@ -55,6 +66,15 @@ async def ask(client: AsyncClient, dataset_id: str, **body: Any) -> Response:
         f"{DATASETS}/{dataset_id}/ask",
         content=json.dumps({"question": "What period does my data cover?"} | body),
         headers={"Content-Type": "application/json"},
+    )
+
+
+def ollama(handler: Callable[[Request], Any]) -> OllamaProvider:
+    return OllamaProvider(
+        base_url="http://ollama.test",
+        model="qwen3.5:4b",
+        thinking=True,
+        transport=MockTransport(handler),
     )
 
 
@@ -268,9 +288,9 @@ async def test_foreign_and_unknown_datasets_never_reach_the_model(
 @pytest.mark.parametrize(
     ("error", "status_code", "detail"),
     [
-        (LLMUnavailableError(), 503, "Language model is unavailable"),
-        (LLMTimeoutError(), 504, "Language model did not answer in time"),
-        (LLMResponseError(), 502, "Language model gave no usable answer"),
+        (LLMUnavailableError("refused"), 503, "Language model is unavailable"),
+        (LLMTimeoutError("too slow"), 504, "Language model did not answer in time"),
+        (LLMResponseError("empty"), 502, "Language model gave no usable answer"),
     ],
 )
 async def test_provider_error_has_its_own_status(
@@ -316,25 +336,204 @@ async def test_there_is_no_fifth_model_call(
     assert len(provider.calls) == 4
 
 
+def errors_given(messages: list[Message]) -> list[str]:
+    """The errors at the end of the exchange, one per rejected request."""
+    requests = [type(message) for message in messages].index(ToolRequests)
+    results = messages[requests + 1 :]
+    assert all(isinstance(result, ToolResultMessage) for result in results)
+    contents = [
+        json.loads(result.content)
+        for result in results
+        if isinstance(result, ToolResultMessage)
+    ]
+    assert all(content.keys() == {"error"} for content in contents)
+    return [content["error"] for content in contents]
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "request_",
+    ("invalid", "explanation"),
     [
-        ToolRequest("drop_dataset", {}),
-        ToolRequest("get_dataset_data_range", {"dataset_id": "another"}),
+        (ToolRequest("drop_dataset", {}), "get_dataset_data_range"),
+        (ToolRequest("get_dataset_data_range", {"dataset_id": "x"}), "arguments"),
     ],
     ids=["unknown tool", "unexpected argument"],
 )
-async def test_invalid_tool_request_ends_the_question(
-    client: AsyncClient, use_provider: UseProvider, request_: ToolRequest
+async def test_model_can_correct_invalid_requests(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    invalid: ToolRequest,
+    explanation: str,
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(ToolRequests((request_,)), TextAnswer("Done")))
+    valid = DATA_RANGE.requests[0]
+    requests = ToolRequests((valid, invalid))
+    provider = use_provider(ScriptedProvider(requests, DATA_RANGE, TextAnswer("Done")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    # The valid request next to it did not run either.
+    assert len(response.json()["tool_calls"]) == 1
+    messages, _ = provider.calls[1]
+    assert messages[2] == requests
+    not_run, error = errors_given(messages)
+    assert "not run" in not_run
+    assert explanation in error
+
+
+def data_ranges(size: int) -> ToolRequests:
+    return ToolRequests(DATA_RANGE.requests * size)
+
+
+@pytest.mark.anyio
+async def test_eight_tools_can_run(client: AsyncClient, use_provider: UseProvider):
+    dataset_id = await create_dataset(client)
+    use_provider(ScriptedProvider(data_ranges(5), data_ranges(3), TextAnswer("Done")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert len(response.json()["tool_calls"]) == 8
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("ran", "rejected", "remaining"),
+    [(0, 9, 8), (5, 4, 3), (8, 1, 0)],
+)
+async def test_requests_over_the_allowance_do_not_run(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    ran: int,
+    rejected: int,
+    remaining: int,
+):
+    dataset_id = await create_dataset(client)
+    before = [data_ranges(ran)] if ran else []
+    provider = use_provider(
+        ScriptedProvider(*before, data_ranges(rejected), TextAnswer("Done"))
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert len(response.json()["tool_calls"]) == ran
+    messages, _ = provider.calls[-1]
+    errors = errors_given(messages[-rejected - 1 :])
+    assert len(errors) == rejected
+    assert all(f"{remaining} more" in error for error in errors)
+
+
+@pytest.mark.anyio
+async def test_rejected_requests_use_no_tool_allowance(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client)
+    use_provider(ScriptedProvider(data_ranges(9), data_ranges(8), TextAnswer("Done")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert len(response.json()["tool_calls"]) == 8
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "script",
+    [
+        [data_ranges(8), DATA_RANGE, DATA_RANGE, DATA_RANGE],
+        [ToolRequests((ToolRequest("drop_dataset", {}),))] * 4,
+    ],
+    ids=["tools used up", "every request rejected"],
+)
+async def test_model_that_never_answers_gives_502(
+    client: AsyncClient, use_provider: UseProvider, script: list[ToolRequests]
+):
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(*script, TextAnswer("Late")))
 
     response = await ask(client, dataset_id)
 
     assert response.status_code == 502
     assert response.json() == {"detail": "Language model gave no usable answer"}
+    assert len(provider.calls) == 4
+
+
+TIMED_OUT = {"detail": "Language model did not answer in time"}
+
+
+@pytest.mark.anyio
+async def test_deadline_covers_all_model_calls_together(
+    client: AsyncClient, use_provider: UseProvider, use_deadline: UseDeadline
+):
+    dataset_id = await create_dataset(client)
+
+    async def think() -> None:
+        await asyncio.sleep(0.4)
+
+    provider = use_provider(
+        ScriptedProvider(*[DATA_RANGE] * 3, TextAnswer("Late"), on_call=think)
+    )
+    use_deadline(1)
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 504
+    assert response.json() == TIMED_OUT
+    # Each call was fast enough on its own, and the first one was not the last.
+    assert len(provider.calls) > 1
+
+
+@pytest.mark.anyio
+async def test_deadline_covers_tools(
+    connection: AsyncConnection,
+    client: AsyncClient,
+    use_provider: UseProvider,
+    use_deadline: UseDeadline,
+):
+    dataset_id = await create_dataset(client)
+    slow = False
+
+    def delay(_: Any, cursor: Any, *args: Any) -> None:
+        if slow:
+            cursor.execute("SELECT pg_sleep(30)")
+
+    async def slow_down() -> None:
+        nonlocal slow
+        slow = True
+
+    assert connection.sync_connection is not None
+    event.listen(connection.sync_connection, "before_cursor_execute", delay)
+    provider = use_provider(
+        ScriptedProvider(DATA_RANGE, TextAnswer("Late"), on_call=slow_down)
+    )
+    use_deadline(0.5)
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 504
+    assert response.json() == TIMED_OUT
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_deadline_covers_a_waiting_ollama(
+    client: AsyncClient, use_provider: UseProvider, use_deadline: UseDeadline
+):
+    dataset_id = await create_dataset(client)
+
+    async def queue(request: Request) -> Response:
+        await asyncio.sleep(30)
+        return Response(200)
+
+    use_provider(ollama(queue))
+    use_deadline(0.2)
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 504
+    assert response.json() == TIMED_OUT
 
 
 @pytest.mark.anyio
@@ -354,50 +553,204 @@ async def test_no_transaction_is_open_while_the_model_works(
     assert open_transactions == [False, False]
 
 
+def ollama_body(message: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    return {
+        "message": message,
+        "done": True,
+        "prompt_eval_count": 512,
+        "eval_count": 34,
+    } | changes
+
+
+def ollama_call(name: str, **arguments: Any) -> dict[str, Any]:
+    call = {"function": {"name": name, "arguments": arguments}}
+    return ollama_body({"tool_calls": [call], "thinking": "PRIVATE-THOUGHT"})
+
+
+@pytest.fixture
+def logged(
+    caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> Callable[[], str]:
+    """Everything logged or printed so far, in the most detailed mode."""
+    caplog.set_level(logging.DEBUG)
+
+    def read() -> str:
+        output = capfd.readouterr()
+        return caplog.text + output.out + output.err
+
+    return read
+
+
+def assert_nothing_private(text: str) -> None:
+    # The request to the API is logged by httpx, so logging was captured.
+    assert "/ask" in text
+    assert "PRIVATE" not in text
+    # The Data Range is a tool result and a part of the instructions.
+    assert "2026-11-01" not in text
+    assert "2026-12-05" not in text
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("last_body", "status_code"),
-    [
-        ({"message": {"content": "PRIVATE-ANSWER"}, "done": True}, 200),
-        ({"message": "PRIVATE-ANSWER"}, 502),
-    ],
-    ids=["success", "failure"],
-)
-async def test_nothing_private_is_logged(
-    client: AsyncClient,
-    use_provider: UseProvider,
-    caplog: pytest.LogCaptureFixture,
-    capfd: pytest.CaptureFixture[str],
-    last_body: dict[str, Any],
-    status_code: int,
+async def test_logs_of_an_answer_show_the_work_and_nothing_private(
+    client: AsyncClient, use_provider: UseProvider, logged: Callable[[], str]
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    call = {"function": {"name": "get_dataset_data_range", "arguments": {}}}
     bodies = [
-        {
-            "message": {"tool_calls": [call], "thinking": "PRIVATE-THOUGHT"},
-            "done": True,
-        },
-        last_body,
+        ollama_call("PRIVATE-TOOL"),
+        ollama_call("get_dataset_data_range", note="PRIVATE-ARGUMENT"),
+        ollama_call("get_dataset_data_range"),
+        ollama_body({"content": "PRIVATE-ANSWER"}),
     ]
-    use_provider(
-        OllamaProvider(
-            base_url="http://ollama.test",
-            model="qwen3.5:4b",
-            thinking=True,
-            deadline=5,
-            transport=MockTransport(lambda request: Response(200, json=bodies.pop(0))),
-        )
+    use_provider(ollama(lambda request: Response(200, json=bodies.pop(0))))
+
+    response = await ask(client, dataset_id, question="PRIVATE-QUESTION")
+
+    assert response.status_code == 200
+    assert "PRIVATE-THOUGHT" not in response.text
+    text = logged()
+    assert_nothing_private(text)
+    model_call = r"Model call finished: duration=\d+\.\d+s "
+    tokens = "prompt_tokens=512 output_tokens=34"
+    assert len(re.findall(model_call + tokens, text)) == 4
+    assert text.count("Tool requests rejected") == 2
+    tool = r"Tool finished: name=get_dataset_data_range duration=\d+\.\d+s"
+    assert len(re.findall(tool, text)) == 1
+    assert re.search(r"Question answered: duration=\d+\.\d+s", text)
+
+
+def refuse(request: Request) -> Response:
+    raise ConnectError("PRIVATE-DETAIL")
+
+
+def send_corrupt_body(request: Request) -> Response:
+    return Response(
+        200,
+        headers={"Content-Encoding": "gzip"},
+        stream=ByteStream(b"PRIVATE-BODY"),
     )
-    caplog.set_level(logging.DEBUG)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("failure", "status_code", "stage", "reason"),
+    [
+        (refuse, 503, "connection", "ConnectError"),
+        (
+            lambda _: Response(404, json={"error": "PRIVATE-BODY"}),
+            503,
+            "connection",
+            "HTTP 404",
+        ),
+        (send_corrupt_body, 502, "response parsing", "DecodingError"),
+        (
+            lambda _: Response(200, text="PRIVATE-BODY"),
+            502,
+            "response parsing",
+            "ValidationError",
+        ),
+        (
+            lambda _: Response(
+                200, json=ollama_body({"content": "PRIVATE"}, done_reason="length")
+            ),
+            502,
+            "response parsing",
+            "truncated",
+        ),
+        (
+            lambda _: Response(200, json=ollama_body({"thinking": "PRIVATE"})),
+            502,
+            "response parsing",
+            "empty",
+        ),
+    ],
+    ids=["refused", "error status", "corrupt", "not JSON", "truncated", "empty"],
+)
+async def test_logs_of_a_failure_show_the_stage_and_nothing_private(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    logged: Callable[[], str],
+    failure: Callable[[Request], Response],
+    status_code: int,
+    stage: str,
+    reason: str,
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    requests: list[Request] = []
+
+    def handler(request: Request) -> Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return Response(200, json=ollama_call("get_dataset_data_range"))
+        return failure(request)
+
+    use_provider(ollama(handler))
 
     response = await ask(client, dataset_id, question="PRIVATE-QUESTION")
 
     assert response.status_code == status_code
-    assert "PRIVATE-THOUGHT" not in response.text
-    output = capfd.readouterr()
-    logged = caplog.text + output.out + output.err
-    # The request to the model is logged by httpx, so logging was captured.
-    assert "http://ollama.test/api/chat" in logged
-    assert "PRIVATE" not in logged
-    assert "2026-11-01" not in logged
+    # The failed call was not repeated.
+    assert len(requests) == 2
+    text = logged()
+    assert_nothing_private(text)
+    assert re.search(
+        rf"Question failed: stage={stage} error=LLM\w+Error reason={reason} "
+        r"duration=\d+\.\d+s",
+        text,
+    )
+
+
+@pytest.mark.anyio
+async def test_logs_name_the_stage_when_time_or_model_calls_run_out(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    use_deadline: UseDeadline,
+    logged: Callable[[], str],
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+
+    question = "PRIVATE-QUESTION"
+
+    use_provider(ScriptedProvider(*[DATA_RANGE] * 4))
+    assert (await ask(client, dataset_id, question=question)).status_code == 502
+    text = logged()
+    assert "Question failed: stage=limits error=ModelCallsUsedUpError" in text
+    assert_nothing_private(text)
+
+    async def think() -> None:
+        await asyncio.sleep(30)
+
+    use_provider(ScriptedProvider(TextAnswer("Late"), on_call=think))
+    use_deadline(0.2)
+    assert (await ask(client, dataset_id, question=question)).status_code == 504
+    text = logged()
+    assert "Question failed: stage=timeout error=LLMTimeoutError" in text
+    assert_nothing_private(text)
+
+
+@pytest.mark.anyio
+async def test_malformed_http_is_not_quoted_in_the_logs(
+    client: AsyncClient, use_provider: UseProvider, logged: Callable[[], str]
+):
+    async def answer(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"PRIVATE-BODY\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    # Real HTTP, because the client library quotes what it cannot parse.
+    async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        use_provider(
+            OllamaProvider(
+                base_url=f"http://127.0.0.1:{port}", model="any", thinking=True
+            )
+        )
+        response = await ask(client, dataset_id, question="PRIVATE-QUESTION")
+
+    assert response.status_code == 503
+    text = logged()
+    assert "reason=RemoteProtocolError" in text
+    assert_nothing_private(text)
