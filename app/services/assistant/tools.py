@@ -175,12 +175,13 @@ def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, 
 def describe_statistics(
     statistics: GlucoseStatistics, interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the values with the period they are for, or without them if too few."""
-    period = {
-        **_describe_bounds(interval, timezone),
-        **_describe_days(interval, timezone),
-        "timezone": timezone.key,
-    }
+    """Give the values with the period they are for, or without them if too few.
+
+    The days come first and the bounds last, because the model tends to name the
+    dates it reads first.
+    """
+    days = _describe_days(interval, timezone)
+    bounds = {**_describe_bounds(interval, timezone), "timezone": timezone.key}
 
     if (
         statistics.count < MIN_MEASUREMENTS
@@ -189,17 +190,19 @@ def describe_statistics(
         or statistics.maximum is None
     ):
         return {
-            **period,
+            **days,
             "measurement_count": statistics.count,
             "insufficient_data": True,
+            **bounds,
         }
 
     return {
-        **period,
+        **days,
         "mean": _round(statistics.mean),
         "minimum": _round(statistics.minimum),
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
+        **bounds,
     }
 
 

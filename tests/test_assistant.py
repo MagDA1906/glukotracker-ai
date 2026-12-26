@@ -609,7 +609,11 @@ async def test_model_is_given_the_days_that_the_period_includes(
     messages, _ = provider.calls[1]
     instructions, given = messages[0], messages[-1]
     assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == tool_call["result"]
+    result = json.loads(given.content)
+    assert result == tool_call["result"]
+    # The model tends to name the dates it reads first, and end is not included.
+    assert list(result)[:2] == ["first_day", "last_day"]
+    assert list(result)[-3:] == ["start", "end", "timezone"]
     # The model is to name these days and not to work them out from end.
     assert isinstance(instructions, SystemMessage)
     assert "from first_day to last_day, both included" in instructions.content
