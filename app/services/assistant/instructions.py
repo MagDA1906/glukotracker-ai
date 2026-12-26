@@ -1,0 +1,36 @@
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from app.services.analytics.data_range import DataRange
+from app.services.assistant.tools import describe_data_range
+
+# Instructions to a model, not a guarantee: the backend must not rely on them.
+INSTRUCTIONS = """\
+You answer questions about one dataset of glucose measurements in mmol/L.
+
+- Answer in the language of the question, briefly and in plain text.
+- Use the tools for every number and for the period the data covers. Call the \
+tool even if the answer seems known already.
+- Never calculate, add or subtract, and never work out dates yourself. Give \
+numbers and times as the tools return them.
+- State the period your answer is about.
+- Say so when there is no data or not enough data, or when the data covers only \
+part of the period.
+- If no tool can answer the question, say that it is not supported. Do not guess.
+- Describe the data only. Do not diagnose and do not advise on treatment or \
+doses: refer the user to a doctor.
+- Decline questions that are not about this data."""
+
+
+def build_instructions(
+    *, now: datetime, timezone: ZoneInfo, data_range: DataRange
+) -> str:
+    context = json.dumps(describe_data_range(data_range, timezone))
+
+    return (
+        f"{INSTRUCTIONS}\n\n"
+        f"Current time: {now.astimezone(timezone).isoformat(timespec='seconds')}\n"
+        f"Time zone: {timezone.key}\n"
+        f"Data range: {context}"
+    )

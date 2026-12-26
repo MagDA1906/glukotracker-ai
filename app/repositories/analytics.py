@@ -11,6 +11,20 @@ class AnalyticsRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    async def get_data_range(
+        self, dataset_id: UUID
+    ) -> tuple[datetime | None, datetime | None, int]:
+        """Return the first and last measurement times and the count."""
+        statement = select(
+            func.min(GlucoseMeasurement.measured_at),
+            func.max(GlucoseMeasurement.measured_at),
+            func.count(),
+        ).where(GlucoseMeasurement.dataset_id == dataset_id)
+
+        first, last, count = (await self.session.execute(statement)).one()
+
+        return first, last, count
+
     async def get_values(
         self,
         dataset_id: UUID,

@@ -1,6 +1,6 @@
 import os
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 
 from tests.database_guard import TEST_DATABASE, ensure_test_database
 
@@ -13,9 +13,11 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from app.api.dependencies import get_llm_provider
 from app.database.connection import engine
 from app.database.session import get_session
 from app.main import app
+from tests.llm import ScriptedProvider, UseProvider
 from tests.users import api_client, insert_user
 
 ensure_test_database(engine.url)
@@ -72,3 +74,15 @@ async def anonymous_client(
     """A client without a token."""
     async with api_client() as test_client:
         yield test_client
+
+
+@pytest.fixture
+def use_provider() -> Generator[UseProvider, None, None]:
+    """Replaces the language model with a scripted one."""
+
+    def use(provider: ScriptedProvider) -> ScriptedProvider:
+        app.dependency_overrides[get_llm_provider] = lambda: provider
+        return provider
+
+    yield use
+    app.dependency_overrides.pop(get_llm_provider, None)

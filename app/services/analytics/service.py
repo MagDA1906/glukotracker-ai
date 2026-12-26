@@ -4,6 +4,7 @@ from uuid import UUID
 
 from app.repositories.analytics import AnalyticsRepository
 from app.repositories.dataset import DatasetRepository
+from app.services.analytics.data_range import DataRange
 from app.services.analytics.statistics import (
     GlucoseStatistics,
     calculate_statistics,
@@ -24,6 +25,21 @@ class AnalyticsService:
     ):
         self.repository = repository
         self.dataset_repository = dataset_repository
+
+    async def get_data_range(self, *, dataset_id: UUID, user_id: UUID) -> DataRange:
+        await get_owned_dataset(
+            self.dataset_repository,
+            dataset_id=dataset_id,
+            user_id=user_id,
+        )
+
+        first, last, count = await self.repository.get_data_range(dataset_id)
+
+        return DataRange(
+            first_measurement_at=first,
+            last_measurement_at=last,
+            measurement_count=count,
+        )
 
     async def get_statistics(
         self,

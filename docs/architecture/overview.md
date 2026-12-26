@@ -24,6 +24,7 @@ Dependencies generally flow from API to services, from services to repositories,
 
 - `app/api/` — HTTP API and dependency injection.
 - `app/services/` — application and domain logic.
+- `app/llm/` — language model interface and its Ollama implementation.
 - `app/repositories/` — database access.
 - `app/models/` — SQLAlchemy entities.
 - `app/schemas/` — API schemas.
@@ -102,7 +103,7 @@ A User is a registered person who owns Datasets. `datasets.user_id` references t
 - Email: surrounding whitespace is removed, the format is validated and the whole address is lowercased.
 - Password: 12 to 128 characters, no composition rules, never trimmed or changed.
 - Errors: invalid body → `422`; taken email → `409` with `{"detail": "Email is already registered"}`.
-- Validation errors of the authentication endpoints omit `input`, which FastAPI includes by default, because it can contain the password.
+- Validation errors of the authentication endpoints omit `input`, which FastAPI includes by default, because it can contain the password. `PrivateInputRoute` in `app/api/routes.py` does this.
 
 The unique constraint on `email` decides who gets an address. The User is inserted with `INSERT … ON CONFLICT DO NOTHING`, so simultaneous registrations give one `201` and one `409`.
 
@@ -141,7 +142,54 @@ Only its owner can access a Dataset, its measurements and its analytics.
 
 Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a body that is not valid JSON: FastAPI parses it first, so it gives `422` even without a token.
 
-## 7. Database
+## 7. Assistant
+
+`POST /api/v1/datasets/{dataset_id}/ask` answers a question about one Dataset in natural language. A language model chooses tools and explains their results; the backend computes every number. [ADR 0003](../adr/0003-llm-sees-only-aggregates.md) explains why.
+
+### Request and Response
+
+- The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools.
+- Each request is independent. Questions and answers are not stored.
+
+### Structure
+
+- `app/llm/provider.py` defines `LLMProvider`: messages and tool definitions in, a text answer or tool requests out. Its types and errors do not depend on any provider.
+- `app/llm/ollama.py` implements it with Ollama's chat endpoint, without streaming and with temperature 0. Text next to tool requests is ignored.
+- `app/services/assistant/` holds the instructions, the tools and the loop between the model and the tools. It knows only `LLMProvider`. Tools read data through AnalyticsService.
+
+The only tool so far is `get_dataset_data_range`. It takes no arguments and returns `first_measurement_at`, `last_measurement_at` and `measurement_count`. Times are in the time zone of the request, so the model has nothing to convert.
+
+### Request Flow
+
+1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
+2. The model receives the messages. It either answers or requests tools.
+3. Requested tools run, their results are added to the messages, and step 2 repeats.
+
+At most 4 model calls are made. Tools requested by the fourth are not run. A request for an unknown tool or with unexpected arguments ends the question with `502`, and no tool of that batch runs.
+
+Each database read is its own short transaction, so no connection is held while the model works.
+
+### Privacy Boundary
+
+- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions and tool results.
+- The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
+- The question is passed on as written. Names and identifiers that the User types into it do reach the model.
+- Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
+- Questions, answers, tool results and the model's thinking are not logged. Validation errors do not repeat the question, and errors do not include provider details.
+- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing.
+
+### Errors
+
+After `401`, `422` and `404`:
+
+- `502` — the response is unparsable, empty or truncated, the tool request is invalid, or the model calls are used up.
+- `503` — Ollama is unreachable, the model is missing, or Ollama returned an error status.
+- `504` — a model call exceeded `ASSISTANT_DEADLINE_SECONDS`. The limit applies to each call, not to the whole request.
+
+The settings are described in the [README](../../README.md#assistant). They are read by `app/api/config.py`, so Alembic does not need them. Creating the provider makes no connection, so the API starts without Ollama.
+
+## 8. Database
 
 PostgreSQL is used as the persistent storage layer.
 
@@ -172,16 +220,18 @@ Development and automated tests use separate databases:
 - All reads that a write depends on (e.g. the Dataset ownership check) happen inside that same transaction block. Service write methods must not call other service write methods, to avoid nested `begin()` calls.
 - Bulk ingestion follows this rule: the Dataset check and all inserts run in one transaction, so a failure leaves no partially stored measurements.
 
-## 8. Testing
+## 9. Testing
 
 The project has two main test levels:
 
 - Integration tests — API endpoints and database interactions.
 - Unit tests — isolated business and analytics calculations.
 
-Configuration tests complement them: connection settings and the signing secret are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
+Configuration tests complement them: connection settings, the signing secret and the assistant settings are loaded in a separate process, and `compose.yaml` is validated with `docker compose config` without starting containers.
 
 The `client` fixture is authenticated as a User, `other_client` as another one, and `anonymous_client` has no token. Their Users are inserted directly, but the tokens are real and `get_current_user` is never overridden. The tests set their own random `JWT_SECRET` before importing the application.
+
+No test contacts a real model. Tests of the assistant use the HTTP API with a scripted `LLMProvider` from the `use_provider` fixture, and `OllamaProvider` is tested with mocked HTTP responses.
 
 The integration test fixture uses a transaction that is rolled back after each test. Some tests do not use it:
 
