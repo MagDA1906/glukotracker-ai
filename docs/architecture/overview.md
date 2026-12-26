@@ -163,7 +163,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 | Tool | Arguments | Result |
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
-| `get_statistics` | `period`, `n` | `mean`, `minimum`, `maximum`, `measurement_count` |
+| `get_statistics` | a [period](#periods) | `mean`, `minimum`, `maximum`, `measurement_count` |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
@@ -179,12 +179,28 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 | `{"period": "all_data"}` | From the first measurement to 15 minutes after the last, but not beyond now. The 15 minutes are the time a measurement is valid for |
 | `{"period": "last_days", "n": 7}` | Exactly `n` × 24 hours back from now, whatever the calendar or clock changes |
 | `{"period": "last_hours", "n": 12}` | Exactly `n` hours back from now |
+| `{"period": "today"}`, `yesterday` | The calendar day |
+| `{"period": "this_week"}`, `previous_week` | From Monday 00:00 to the next Monday 00:00 |
+| `{"period": "this_month"}`, `previous_month` | The calendar month |
+| `{"period": "month", "month": 11, "year": 2026}` | That month. `year` is optional |
+| `{"period": "dates", "start": "11-05", "end": "11-12", "year": 2026}` | From the first day to the last one, which is included. Days are `MM-DD`. `year` is optional and is the year of the start |
 
 - Every interval is `[start, end)`. Now is captured once per request, so all tools of a question use the same one. `all_data` uses the Data Range read at the start of the request.
 - The arguments are flat, because the first model did not fill in a nested object reliably.
 - `n` is a positive integer that does not reach back before the year 1. Any other period or value is an argument error for the model and is never guessed or converted.
+- Times of day, such as "at night", are not supported, and the model is instructed to say so.
 - The model is instructed to use `all_data` for a question without a period.
-- `arguments` in `tool_calls` hold the requested `period` and `n`, and the computed `start` and `end`. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
+- `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
+
+#### Calendar Rules
+
+All periods except `all_data`, `last_days` and `last_hours` follow the calendar:
+
+- Bounds are midnights in the time zone of the request, converted to UTC. A day in which clocks change therefore has 23 or 25 hours. If clocks skip midnight, the day begins when they are changed.
+- A period that has not finished is cut at now.
+- Without a year, the latest year is used in which the period begins no later than now. In December 2026, "November" is November 2026 and "January" is January 2026. The model is instructed to give a year only if the question names one.
+- `dates` whose end is before its start ends in the next year.
+- A date that does not exist and a period entirely in the future are argument errors and are never moved. For 29 February without a year the year is chosen first; if it has no such day, that is an error. The model is told to explain this, so the response is a `200`.
 
 ### Request Flow
 

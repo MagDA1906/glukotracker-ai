@@ -372,6 +372,18 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
         {"period": "last_days", "n": 10**30},
         {"period": "all_data", "n": 7},
         {"period": "all_data", "dataset_id": "x"},
+        {"period": "yesterday", "n": 1},
+        {"period": "month"},
+        {"period": "month", "month": 0},
+        {"period": "month", "month": 13},
+        {"period": "month", "month": "11"},
+        {"period": "month", "month": 11, "year": 0},
+        {"period": "month", "month": 11, "year": 10000},
+        {"period": "dates", "start": "11-05"},
+        {"period": "dates", "start": "2026-11-05", "end": "2026-11-12"},
+        {"period": "dates", "start": "11-5", "end": "11-12"},
+        {"period": "dates", "start": "11-05", "end": "11-31"},
+        {"period": "dates", "start": "11-05", "end": "11-12", "year": 9000},
     ],
     ids=repr,
 )
@@ -389,6 +401,110 @@ async def test_invalid_period_is_not_guessed(
     messages, _ = provider.calls[1]
     [error] = errors_given(messages)
     assert "Invalid arguments" in error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("period", "start", "end"),
+    [
+        (
+            {"period": "month", "month": 10, "year": 2025},
+            # Clocks go back on 26 October.
+            "2025-10-01T00:00:00+02:00",
+            "2025-11-01T00:00:00+01:00",
+        ),
+        (
+            {"period": "dates", "start": "10-01", "end": "10-31", "year": 2025},
+            "2025-10-01T00:00:00+02:00",
+            "2025-11-01T00:00:00+01:00",
+        ),
+    ],
+    ids=["month", "dates"],
+)
+async def test_calendar_period_follows_the_time_zone_of_the_request(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    period: dict[str, Any],
+    start: str,
+    end: str,
+):
+    dataset_id = await create_dataset(
+        client,
+        [
+            {"measured_at": "2025-09-30T21:59:59Z", "value": "15.00"},
+            {"measured_at": "2025-09-30T22:00:00Z", "value": "5.00"},
+            {"measured_at": "2025-10-10T12:00:00Z", "value": "6.00"},
+            {"measured_at": "2025-10-20T12:00:00Z", "value": "7.00"},
+            {"measured_at": "2025-10-31T22:59:59Z", "value": "8.00"},
+            {"measured_at": "2025-10-31T23:00:00Z", "value": "15.00"},
+        ],
+    )
+    use_provider(ScriptedProvider(statistics(period), TextAnswer("6.5")))
+
+    response = await ask(client, dataset_id, timezone="Europe/Berlin")
+
+    assert response.status_code == 200
+    assert response.json()["tool_calls"] == [
+        {
+            "name": "get_statistics",
+            # The bounds replace the days that were requested.
+            "arguments": period | {"start": start, "end": end},
+            "result": {
+                "mean": 6.5,
+                "minimum": 5.0,
+                "maximum": 8.0,
+                "measurement_count": 4,
+            },
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_year_that_was_not_named_is_not_in_the_arguments(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client)
+    use_provider(
+        ScriptedProvider(
+            statistics({"period": "month", "month": 1}), TextAnswer("No data")
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    arguments = response.json()["tool_calls"][0]["arguments"]
+    assert arguments.keys() == {"period", "month", "start", "end"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("period", "explanation"),
+    [
+        (
+            {"period": "dates", "start": "02-29", "end": "02-29", "year": 2025},
+            "2025-02-29 does not exist",
+        ),
+        ({"period": "month", "month": 1, "year": 9000}, "in the future"),
+    ],
+    ids=["date that does not exist", "future"],
+)
+async def test_impossible_period_is_explained_and_not_moved(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    period: dict[str, Any],
+    explanation: str,
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    answer = "There is no such period."
+    provider = use_provider(ScriptedProvider(statistics(period), TextAnswer(answer)))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert response.json() == {"answer": answer, "tool_calls": []}
+    [error] = errors_given(provider.calls[1][0])
+    assert explanation in error
+    assert "do not use another period" in error
 
 
 @pytest.mark.anyio

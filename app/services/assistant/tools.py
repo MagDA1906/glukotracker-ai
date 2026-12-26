@@ -83,6 +83,7 @@ def validate_requests(
     *,
     allowance: int,
     now: datetime,
+    timezone: ZoneInfo,
     data_range: DataRange,
 ) -> list[ValidRequest]:
     """Return the requests ready to run, or raise RejectedRequestsError."""
@@ -90,7 +91,9 @@ def validate_requests(
     errors: list[str | None] = []
     for request in requests:
         try:
-            valid.append(_validate(request, now=now, data_range=data_range))
+            valid.append(
+                _validate(request, now=now, timezone=timezone, data_range=data_range)
+            )
             errors.append(None)
         except _RequestError as error:
             errors.append(str(error))
@@ -106,7 +109,7 @@ def validate_requests(
 
 
 def _validate(
-    request: ToolRequest, *, now: datetime, data_range: DataRange
+    request: ToolRequest, *, now: datetime, timezone: ZoneInfo, data_range: DataRange
 ) -> ValidRequest:
     if request.name == DATA_RANGE_TOOL.name:
         if request.arguments:
@@ -117,14 +120,19 @@ def _validate(
     if request.name == STATISTICS_TOOL.name:
         try:
             period = _PERIOD_ADAPTER.validate_python(request.arguments)
-            interval = compute_interval(period, now=now, data_range=data_range)
+            interval = compute_interval(
+                period, now=now, timezone=timezone, data_range=data_range
+            )
         except ValidationError:
             raise _RequestError(
-                f"Invalid arguments. Use one of: {PERIOD_EXAMPLES}."
-                " n is a positive integer."
+                f"Invalid arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
+                " n is a positive integer. start and end are MM-DD."
             ) from None
         except PeriodError as error:
-            raise _RequestError(f"Invalid arguments. {error}") from None
+            raise _RequestError(
+                f"Invalid arguments. {error} If the question asks for exactly this,"
+                " explain it and do not use another period."
+            ) from None
 
         return StatisticsRequest(period, interval)
 
@@ -135,9 +143,13 @@ def _validate(
 def describe_period(
     period: Period, interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the period as it was requested, and the bounds computed for it."""
+    """Give the period as it was requested, and the bounds computed for it.
+
+    For dates the bounds replace the first and the last day, so that start and end
+    mean the same for every period.
+    """
     return {
-        **period.model_dump(),
+        **period.model_dump(exclude_none=True),
         "start": _describe_moment(interval.start if interval else None, timezone),
         "end": _describe_moment(interval.end if interval else None, timezone),
     }

@@ -16,6 +16,11 @@ tool even if the answer seems known already.
 numbers and times as the tools return them.
 - If the question names no period, use all_data. If no kind of period fits the \
 question, say that the period is not supported. Do not use another one instead.
+- Give a year only if the question names one. Otherwise omit it.
+- If a date does not exist or the period is in the future, say so. Do not use \
+another date instead.
+- Times of day, such as "at night" or "in the morning", are not supported. Say \
+so and do not answer for the whole day instead.
 - To compare periods, call the tool for each of them. Give both values and no \
 difference.
 - State the period your answer is about.
