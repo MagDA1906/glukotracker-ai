@@ -1,11 +1,7 @@
-from collections.abc import Callable, Coroutine
-from typing import Any
-
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.dependencies import get_auth_service
+from app.api.routes import PrivateInputRoute
 from app.schemas.auth import (
     AccessTokenResponse,
     LoginRequest,
@@ -16,36 +12,10 @@ from app.services.auth import AuthService
 from app.services.errors import EmailAlreadyRegisteredError, InvalidCredentialsError
 from app.services.tokens import ACCESS_TOKEN_LIFETIME
 
-
-class CredentialsRoute(APIRoute):
-    """Leave the rejected input out of validation errors.
-
-    FastAPI repeats it in the 422 response, and here it can contain a password.
-    """
-
-    def get_route_handler(
-        self,
-    ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def handle_without_input(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as error:
-                raise RequestValidationError(
-                    [
-                        {key: value for key, value in item.items() if key != "input"}
-                        for item in error.errors()
-                    ]
-                ) from None
-
-        return handle_without_input
-
-
 router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
-    route_class=CredentialsRoute,
+    route_class=PrivateInputRoute,
 )
 
 

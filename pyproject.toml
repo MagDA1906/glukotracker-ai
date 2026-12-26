@@ -14,12 +14,12 @@ dependencies = [
     "argon2-cffi",
     "email-validator",
     "PyJWT",
+    "httpx",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "httpx",
     "anyio",
     "ruff==0.17.7",
     "mypy==2.5.0",

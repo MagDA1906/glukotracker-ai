@@ -45,6 +45,38 @@ Requires Python 3.12+ and Docker with Compose.
 
    If the development database has Datasets created before users existed, follow [these steps](#upgrading-a-database-with-existing-datasets) instead of the first command.
 
+## Assistant
+
+`POST /api/v1/datasets/{dataset_id}/ask` answers questions about a Dataset with a language model that runs locally in [Ollama](https://ollama.com). Everything else works without it: only this endpoint answers `503` while Ollama or the model is missing.
+
+1. Install and start Ollama, then download the model (about 4 GB):
+
+   ```bash
+   ollama pull qwen3.5:4b
+   ```
+
+2. Ask a question. `timezone` is an optional IANA name, `UTC` by default:
+
+   ```bash
+   curl -X POST http://127.0.0.1:8000/api/v1/datasets/$DATASET_ID/ask \
+     -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"question": "What period does my data cover?", "timezone": "Europe/Berlin"}'
+   ```
+
+   An answer can take a minute or longer, depending on the machine.
+
+Optional settings, from the environment or `.env`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Address of the Ollama server |
+| `OLLAMA_MODEL` | `qwen3.5:4b` | Installed model that supports tools |
+| `OLLAMA_THINKING` | `true` | Let the model think first: slower but more reliable. Set `false` for a model without thinking |
+| `ASSISTANT_DEADLINE_SECONDS` | `120` | Time limit of each model call |
+
+**`OLLAMA_BASE_URL` is a trust boundary.** Whoever runs that server receives the questions as written and aggregates of health data. With the default address they stay on this machine. Set another one only if you trust its operator and the network in between, and use HTTPS. Proxy settings of the system are ignored for this connection.
+
 ## Development
 
 ```bash

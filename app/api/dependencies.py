@@ -2,8 +2,16 @@ from fastapi import Depends, HTTPException, status  # noqa: I001
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.config import JWT_SECRET
+from app.api.config import (
+    ASSISTANT_DEADLINE_SECONDS,
+    JWT_SECRET,
+    OLLAMA_BASE_URL,
+    OLLAMA_MODEL,
+    OLLAMA_THINKING,
+)
 from app.database.session import get_session
+from app.llm.ollama import OllamaProvider
+from app.llm.provider import LLMProvider
 from app.models.user import User
 from app.repositories.dataset import DatasetRepository
 from app.repositories.glucose_measurement import (
@@ -13,6 +21,7 @@ from app.repositories.analytics import AnalyticsRepository
 from app.repositories.user import UserRepository
 
 from app.services.analytics.service import AnalyticsService
+from app.services.assistant.service import AssistantService
 from app.services.auth import AuthService
 from app.services.datasets import DatasetService
 from app.services.errors import InvalidAccessTokenError
@@ -71,6 +80,23 @@ def get_analytics_service(
         repository=repository,
         dataset_repository=dataset_repository,
     )
+
+
+def get_llm_provider() -> LLMProvider:
+    return OllamaProvider(
+        base_url=OLLAMA_BASE_URL,
+        model=OLLAMA_MODEL,
+        thinking=OLLAMA_THINKING,
+        deadline=ASSISTANT_DEADLINE_SECONDS,
+    )
+
+
+def get_assistant_service(
+    session: AsyncSession = Depends(get_session),
+    analytics: AnalyticsService = Depends(get_analytics_service),
+    provider: LLMProvider = Depends(get_llm_provider),
+) -> AssistantService:
+    return AssistantService(session=session, analytics=analytics, provider=provider)
 
 
 def get_user_repository(
