@@ -40,8 +40,8 @@ MALFORMED_TOOL_REQUEST = re.compile(
     r"|failed to parse JSON: |invalid character |unexpected end of JSON input"
     r"|json: cannot unmarshal |empty function name$"
 )
-# Ollama returns a tool request that the model did not finish as text. This is the
-# tag of Qwen models too.
+# Ollama returns a tool request that the model did not finish as text. Like the
+# errors above, the tag is that of Qwen models.
 TOOL_REQUEST_TAG = "<tool_call>"
 
 

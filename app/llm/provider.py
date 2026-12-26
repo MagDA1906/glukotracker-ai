@@ -47,8 +47,8 @@ class ToolRequests:
     """Tools the model wants to run. Also a message, when repeated back to it."""
 
     requests: tuple[ToolRequest, ...]
-    # What the model thought before. It is only for the model itself, which would
-    # otherwise start anew after every tool: never show or log it.
+    # The thinking that led to the requests. It is only for the model itself, which
+    # would otherwise start anew after every tool: never show or log it.
     thinking: str | None = field(default=None, repr=False)
 
 

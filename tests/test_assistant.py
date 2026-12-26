@@ -1057,6 +1057,29 @@ def ollama_call(name: str, **arguments: Any) -> dict[str, Any]:
     return ollama_body({"tool_calls": [call], "thinking": "PRIVATE-THOUGHT"})
 
 
+@pytest.mark.anyio
+async def test_model_gets_its_thinking_back_between_the_calls_of_a_question(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    bodies = [
+        ollama_call("get_dataset_data_range"),
+        ollama_body({"content": "From 1 November."}),
+    ]
+    sent: list[Request] = []
+
+    def handler(request: Request) -> Response:
+        sent.append(request)
+        return Response(200, json=bodies.pop(0))
+
+    use_provider(ollama(handler))
+
+    assert (await ask(client, dataset_id)).status_code == 200
+    messages = json.loads(sent[1].content)["messages"]
+    assert [message["role"] for message in messages[2:]] == ["assistant", "tool"]
+    assert messages[2]["thinking"] == "PRIVATE-THOUGHT"
+
+
 @pytest.fixture
 def logged(
     caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]

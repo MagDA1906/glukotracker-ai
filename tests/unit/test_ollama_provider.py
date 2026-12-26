@@ -129,7 +129,6 @@ async def test_text_is_returned_without_the_thinking():
 
 @pytest.mark.anyio
 async def test_model_gets_its_thinking_back_with_its_tool_requests() -> None:
-    # Without it the model starts anew after every tool and repeats its requests.
     sent: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
