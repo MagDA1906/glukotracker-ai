@@ -201,7 +201,7 @@ Filters by time of day, such as "at night", or by day of the week are not suppor
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`.
 
-- The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline.
+- The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
 - Only the first level is a guarantee. If the model does not recognise an unlisted wording, it can still request the whole period.
 - The first level also declines questions in which such a word names a whole period, for example "since Monday".
 

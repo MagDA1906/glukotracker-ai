@@ -656,6 +656,8 @@ def assert_declined(response: Response, language: str) -> None:
         "answer"
     ]
     assert not re.search(r"\d", body["answer"])
+    # The question can also ask for advice, such as a dose before dinner.
+    assert {"ru": "к врачу", "en": "doctor"}[language] in body["answer"]
 
 
 @pytest.mark.anyio
@@ -664,6 +666,7 @@ def assert_declined(response: Response, language: str) -> None:
     [
         ("What was my average at night last month?", "en"),
         ("Какая средняя глюкоза была по выходным в прошлом месяце?", "ru"),
+        ("Сколько инсулина мне уколоть перед обедом?", "ru"),
     ],
 )
 async def test_named_filter_is_declined_without_the_model(
