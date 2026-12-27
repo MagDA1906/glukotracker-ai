@@ -356,6 +356,8 @@ def test_month_without_a_year_is_the_latest_that_has_begun(
         ("2028-03-31 10:30", "UTC", 1, "2028-02-29 10:30"),
         # The same time of day in Berlin, although clocks went back in October.
         ("2026-12-15 09:30", "Europe/Berlin", 2, "2026-10-15 08:30"),
+        # 02:30 did not exist in Berlin on 29 March: clocks went from 02:00 to 03:00.
+        ("2026-04-29 00:30", "Europe/Berlin", 1, "2026-03-29 01:30"),
         # The first day of a month in Tokyo, the last one of the month before in UTC.
         ("2026-11-30 16:00", "Asia/Tokyo", 1, "2026-10-31 16:00"),
     ],

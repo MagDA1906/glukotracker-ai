@@ -49,6 +49,9 @@ from app.services.assistant.filters import (
         "What was my average after workouts in October?",
         "How low was I while exercising last week?",
         "Какой минимум был после тренировок в прошлом месяце?",
+        "What was my maximum at work last month?",
+        "Какой максимум был в прошлом месяце, пока я был на работе?",
+        "Какой максимум был в прошлом месяце, пока я спал?",
     ],
 )
 def test_filter_is_recognised(question: str):
@@ -82,6 +85,9 @@ def test_filter_is_recognised(question: str):
         "Добрый вечер! Какая средняя глюкоза за ноябрь?",
         "Доброе утро, какой минимум был вчера?",
         "Сравни вчерашний день с предыдущим днём.",
+        "Сравни вчерашний день с сегодняшним днём.",
+        "In 2025 am I better than in 2026?",
+        "Сахар спал за последнюю неделю?",
         "Растёт ли средняя глюкоза с каждым днём?",
         "Какая средняя глюкоза за первую половину ноября?",
         "Какая средняя глюкоза с начала месяца?",
@@ -106,6 +112,8 @@ STATISTICS = {"mean": 7.4, "minimum": 4.0, "maximum": 11.8, "measurement_count":
         ("The mean was 7.4 mmol/L. Time in range is not supported.", False),
         ("Минимум 4 ммоль/л. Время в диапазоне не поддерживается.", False),
         ("Максимум 11,8 ммоль/л. Время в диапазоне не поддерживается.", False),
+        ("Нельзя отобрать данные по ночам.", True),
+        ("Data for nights is not available.", True),
         # A wrong value must stay next to the result that shows the right one.
         ("The mean was 9.9 mmol/L.", False),
         ("Glucose was higher in November than in October.", False),
@@ -113,3 +121,16 @@ STATISTICS = {"mean": 7.4, "minimum": 4.0, "maximum": 11.8, "measurement_count":
 )
 def test_refusal_without_the_numbers_of_a_result(answer: str, refused: bool):
     assert refuses_without_numbers(answer, STATISTICS) is refused
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "I cannot give an average for yesterday: there is not enough data.",
+        "Не могу назвать среднюю глюкозу за вчера: недостаточно данных.",
+    ],
+)
+def test_missing_data_is_not_a_refusal(answer: str):
+    result = {"measurement_count": 2, "insufficient_data": True}
+
+    assert not refuses_without_numbers(answer, result)

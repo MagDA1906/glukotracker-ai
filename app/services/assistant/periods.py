@@ -98,6 +98,7 @@ Period = Annotated[
 # What the model is told about the periods above.
 PERIOD_EXAMPLES = (
     '{"period": "all_data"} for all data,'
+    ' {"period": "last_hours", "n": 24} for the last 24 hours,'
     ' {"period": "last_days", "n": 7} for the last 7 days,'
     ' {"period": "last_months", "n": 3} for the last 3 months,'
     ' {"period": "previous_week"} for the last calendar week,'

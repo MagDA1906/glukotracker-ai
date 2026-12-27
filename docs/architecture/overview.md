@@ -149,7 +149,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 ### Request and Response
 
 - The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
-- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools. Results of tools that ran are left out if an [unsupported filter](#unsupported-filters) was declined.
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools. Results of tools that ran are left out if they do not belong to the question, see [Unsupported Filters](#unsupported-filters).
 - Each request is independent. Questions and answers are not stored.
 
 ### Structure
@@ -164,7 +164,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
 | `get_statistics` | a [period](#periods) | `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count` |
-| `report_unsupported_filter` | `filter` | never runs, see [Unsupported Filters](#unsupported-filters) |
+| `report_unsupported_filter` | none | never runs, see [Unsupported Filters](#unsupported-filters) |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
@@ -199,11 +199,11 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 
 #### Unsupported Filters
 
-Questions can only be about the periods above. Filters by time of day, such as "at night", by day of the week or by what the User was doing, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
+Questions can only be about the periods above. Filters by time of day, such as "at night", by day of the week or by activity, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.
-3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number. A refusal is recognised by common Russian and English words.
+3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
 - Only the first level is a guarantee. If the model does not recognise an unlisted wording at all, it can still answer with values for the whole period.

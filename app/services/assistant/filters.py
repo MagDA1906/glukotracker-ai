@@ -1,4 +1,4 @@
-"""Recognises and declines questions about only some of the time in a period."""
+"""Recognises questions about only some of the time in a period, and refusals."""
 
 import re
 from collections.abc import Mapping
@@ -12,7 +12,7 @@ from typing import Any
 _PART_OF_DAY = (
     # Clock times: 22:00, 8 am, 8 o'clock, с 8 до 10 часов.
     r"\d{1,2}:\d{2}\b",
-    r"\d{1,2}\s*(?:am\b|pm\b|a\.m\.|p\.m\.|o['’]clock\b)",
+    r"(?<!\d)\d{1,2}\s*(?:am\b(?! I\b)|pm\b|a\.m\.|p\.m\.|o['’]clock\b)",
     r"\b(?:с|между)\s+\d{1,2}\s+(?:до|и)\s+\d{1,2}\s+час",
     r"\b(?:после|до)\s+\d{1,2}\s+час",
     r"\btimes?\s+of\s+(?:the\s+)?day\b",
@@ -29,14 +29,14 @@ _PART_OF_DAY = (
     r"\bутренн",
     r"\bвечер",
     # Not "с каждым днём" or "с предыдущим днём", which are about whole days.
-    r"(?<!каждым )(?<!предыдущим )(?<!прошлым )(?<!вчерашним )\bдн[её]м\b",
+    r"(?<![иы]м )\bдн[её]м\b",
     r"\bдневн\w+\s+(?:врем|час)",
     r"\bполовин\w+\s+дня\b",
     r"\b(?:полноч|полуноч|полдень|полудн|рассвет|закат)",
     r"\b(?:завтрак|обед|ужин|натощак|голодный\s+желудок)",
     r"\b(?:после|до)\s+(?:еды|сна|при[её]м(?:а|ов)\s+пищи)\b",
     r"\b(?:перед\s+(?:едой|сном)|во\s+сне)\b",
-    r"\bсп(?:ал|ала|лю)\b",
+    r"\b(?:я\s+спала?|сплю)\b",
 )
 _DAYS_OF_WEEK = (
     r"\bdays?\s+of\s+the\s+week\b",
@@ -50,7 +50,13 @@ _DAYS_OF_WEEK = (
     # Not "средняя" or "в среднем", which are about the mean.
     r"\bсред(?:а|у|ы|е|ой|ам|ами|ах)\b",
 )
-_ACTIVITY = (r"\bwork-?outs?\b", r"\bexercis", r"\bтренировк", r"\bтренировок\b")
+_ACTIVITY = (
+    r"\b(?:at|during)\s+work\b",
+    r"\bwork-?outs?\b",
+    r"\bexercis",
+    r"\bна\s+работе\b",
+    r"\bтрениров(?:к|ок\b)",
+)
 _UNSUPPORTED_FILTER = re.compile(
     "|".join(_PART_OF_DAY + _DAYS_OF_WEEK + _ACTIVITY), re.IGNORECASE
 )
@@ -61,9 +67,10 @@ _GREETING = re.compile(
     re.IGNORECASE,
 )
 _REFUSAL = re.compile(
-    r"не\s+поддерж|неподдерж|не\s+могу|невозможно"
+    r"не\s+поддерж|неподдерж|не\s+мо(?:гу|жет)\b|невозможно|нельзя|недоступ"
     r"|(?:\bnot|n['’]t)\s+(?:\w+\s+)?support|\bunsupported"
-    r"|\bcannot\b|\bcan['’]t\b|\bunable\b",
+    r"|\b(?:cannot|can['’]t|could\s+not|couldn['’]t|unable)\b"
+    r"|\bnot\s+(?:available|possible)\b",
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -79,9 +86,10 @@ def refuses_without_numbers(answer: str, statistics: Mapping[str, Any]) -> bool:
 
     They then cover something else than the question, such as the whole month
     instead of its nights. An answer that is not a refusal keeps its statistics
-    even without their numbers, so that a wrong number can be noticed.
+    even without their numbers, so that a wrong number can be noticed. So does one
+    about too little data: there are no values, and it can sound like a refusal.
     """
-    if not _REFUSAL.search(answer):
+    if "insufficient_data" in statistics or not _REFUSAL.search(answer):
         return False
 
     named = {float(number.replace(",", ".")) for number in _NUMBER.findall(answer)}

@@ -758,17 +758,25 @@ async def test_refusal_in_the_words_of_the_model_leaves_no_values(
 async def test_partial_refusal_keeps_only_the_results_it_uses(
     client: AsyncClient, use_provider: UseProvider
 ):
-    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
-    october = {"period": "month", "month": 10, "year": 2025}
-    # 29.31 / 4 = 7.33
-    answer = "The mean is 7.3 mmol/L. The other filter is not supported."
-    use_provider(ScriptedProvider(statistics(ALL_DATA, october), TextAnswer(answer)))
+    dataset_id = await create_dataset(
+        client,
+        [
+            {"measured_at": f"2025-{month}-0{day}T12:00:00Z", "value": value}
+            for month, value in [("09", "5.00"), ("10", "9.00")]
+            for day in range(1, 5)
+        ],
+    )
+    september, october = (
+        {"period": "month", "month": month, "year": 2025} for month in (9, 10)
+    )
+    answer = "The mean is 5.0 mmol/L. The other filter is not supported."
+    use_provider(ScriptedProvider(statistics(september, october), TextAnswer(answer)))
 
     response = await ask(client, dataset_id)
 
     [tool_call] = response.json()["tool_calls"]
-    assert tool_call["arguments"]["period"] == "all_data"
-    assert tool_call["result"]["mean"] == 7.3
+    assert tool_call["arguments"]["month"] == 9
+    assert tool_call["result"]["mean"] == 5.0
 
 
 @pytest.mark.anyio

@@ -55,7 +55,8 @@ UNSUPPORTED_FILTER_TOOL = ToolDefinition(
     description=(
         "Call this, and no other tool, if the question is about only some of the time"
         " in a period: a part of the day, clock times, some days of the week or the"
-        " time of an activity. It takes no arguments."
+        " time of an activity. Not for the last hours: get_statistics has last_hours."
+        " It takes no arguments."
     ),
     parameters={"type": "object", "properties": {}, "additionalProperties": False},
 )

@@ -14,7 +14,8 @@ Questions can be about whole days, weeks, months, years and dates, about the las
 hours, days, weeks or months, and about all data. If a question is about only some \
 of the time in such a period, such as nights, clock times, weekends, Mondays or an \
 activity, call report_unsupported_filter and no other tool. Never ask for the whole \
-period instead, even as an addition.
+period instead, even as an addition. The last hours are a whole period, not clock \
+times: use last_hours for them.
 
 For all other questions:
 
