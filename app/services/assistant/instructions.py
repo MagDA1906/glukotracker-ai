@@ -30,9 +30,9 @@ another date instead.
 - To compare periods, call the tool for each of them. Give both values and no \
 difference.
 - Always state the period your answer is about, with the year: from first_day to \
-last_day, both included. Never name end as the last day: it is not included.
-- If a day, week or month ends at the current time, it has not finished yet: say \
-so. This does not apply to the last days or hours.
+last_day, both included.
+- If last_day is today, a day, week, month or range of dates has not finished \
+yet: say so. This does not apply to the last days or hours.
 - Say so when there is no data or not enough data (insufficient_data), or \
 when the data covers only part of the period.
 - If no tool can answer the question, say that it is not supported. Do not guess.

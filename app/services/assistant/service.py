@@ -35,6 +35,7 @@ from app.services.assistant.tools import (
     StatisticsRequest,
     ValidRequest,
     describe_data_range,
+    describe_for_model,
     describe_period,
     describe_statistics,
     validate_requests,
@@ -174,7 +175,10 @@ class AssistantService:
                 )
                 tool_calls.append(tool_call)
                 messages.append(
-                    ToolResultMessage(tool_call.name, json.dumps(tool_call.result))
+                    ToolResultMessage(
+                        tool_call.name,
+                        json.dumps(describe_for_model(tool_call.result)),
+                    )
                 )
 
         raise ModelCallsUsedUpError("no model calls left")

@@ -210,6 +210,11 @@ def values(tool_call: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in tool_call["result"].items() if k not in period}
 
 
+def without_bounds(result: dict[str, Any]) -> dict[str, Any]:
+    """What the model sees of the result that the client gets."""
+    return {k: v for k, v in result.items() if k not in {"start", "end"}}
+
+
 def measured(*measurements: tuple[datetime, str]) -> list[dict[str, str]]:
     return [
         {"measured_at": measured_at.isoformat(), "value": value}
@@ -253,7 +258,15 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
     given = provider.calls[1][0][-1]
     assert isinstance(given, ToolResultMessage)
     assert given.tool_name == "get_statistics"
-    assert json.loads(given.content) == result
+    assert json.loads(given.content) == {
+        "first_day": "2026-11-01",
+        "last_day": "2026-12-06",
+        "timezone": "Asia/Tokyo",
+        "mean": 7.4,
+        "minimum": 4.2,
+        "maximum": 11.8,
+        "measurement_count": 4,
+    }
 
 
 @pytest.mark.anyio
@@ -340,7 +353,7 @@ async def test_too_few_measurements_give_no_values(
     assert values(tool_call) == {"measurement_count": count, "insufficient_data": True}
     given = provider.calls[1][0][-1]
     assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == tool_call["result"]
+    assert json.loads(given.content) == without_bounds(tool_call["result"])
 
 
 @pytest.mark.anyio
@@ -488,7 +501,7 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
     ],
     ids=repr,
 )
-async def test_model_is_told_that_an_unfinished_period_ends_now(
+async def test_unfinished_period_ends_now_and_its_last_day_is_today(
     client: AsyncClient, use_provider: UseProvider, period: dict[str, Any]
 ):
     dataset_id = await create_dataset(client)
@@ -499,10 +512,7 @@ async def test_model_is_told_that_an_unfinished_period_ends_now(
 
     after = datetime.now(UTC)
     [tool_call] = response.json()["tool_calls"]
-    given = provider.calls[1][0][-1]
-    assert isinstance(given, ToolResultMessage)
-    result = json.loads(given.content)
-    assert result == tool_call["result"]
+    result = tool_call["result"]
     assert result["timezone"] == "Asia/Tokyo"
     end = datetime.fromisoformat(result["end"])
     assert before <= end <= after
@@ -512,6 +522,13 @@ async def test_model_is_told_that_an_unfinished_period_ends_now(
     # The client sees the same bounds in both places.
     for bound in ("start", "end"):
         assert result[bound] == tool_call["arguments"][bound]
+    # The model can only tell it from the last day.
+    messages, _ = provider.calls[1]
+    instructions, given = messages[0], messages[-1]
+    assert isinstance(given, ToolResultMessage)
+    assert json.loads(given.content) == without_bounds(result)
+    assert isinstance(instructions, SystemMessage)
+    assert "If last_day is today" in instructions.content
 
 
 @pytest.mark.anyio
@@ -609,15 +626,16 @@ async def test_model_is_given_the_days_that_the_period_includes(
     messages, _ = provider.calls[1]
     instructions, given = messages[0], messages[-1]
     assert isinstance(given, ToolResultMessage)
-    result = json.loads(given.content)
-    assert result == tool_call["result"]
-    # The model tends to name the dates it reads first, and end is not included.
-    assert list(result)[:2] == ["first_day", "last_day"]
-    assert list(result)[-3:] == ["start", "end", "timezone"]
-    # The model is to name these days and not to work them out from end.
+    # Without end: the model named its day, which is not included, as the last one.
+    assert json.loads(given.content) == {
+        "first_day": start[:10],
+        "last_day": last_day,
+        "timezone": timezone,
+        "measurement_count": 0,
+        "insufficient_data": True,
+    }
     assert isinstance(instructions, SystemMessage)
     assert "from first_day to last_day, both included" in instructions.content
-    assert "Never name end as the last day" in instructions.content
 
 
 @pytest.mark.anyio

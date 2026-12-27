@@ -38,8 +38,8 @@ STATISTICS_TOOL = ToolDefinition(
     description=(
         "Get the mean, minimum and maximum glucose in mmol/L and the number of"
         " measurements in one period. Call it once for each period."
-        " The result covers the period from start, included, to end, not included."
-        " first_day and last_day are its days, both included."
+        " first_day and last_day in the result are the days of the period, both"
+        " included."
         " Never call it if the question is about nights, mornings, other parts of"
         " the day or days of the week: it cannot filter by them, and values for the"
         " whole period would be misleading."
@@ -175,13 +175,12 @@ def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, 
 def describe_statistics(
     statistics: GlucoseStatistics, interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the values with the period they are for, or without them if too few.
-
-    The days come first and the bounds last, because the model tends to name the
-    dates it reads first.
-    """
-    days = _describe_days(interval, timezone)
-    bounds = {**_describe_bounds(interval, timezone), "timezone": timezone.key}
+    """Give the values with the period they are for, or without them if too few."""
+    period = {
+        **_describe_bounds(interval, timezone),
+        **_describe_days(interval, timezone),
+        "timezone": timezone.key,
+    }
 
     if (
         statistics.count < MIN_MEASUREMENTS
@@ -190,19 +189,28 @@ def describe_statistics(
         or statistics.maximum is None
     ):
         return {
-            **days,
+            **period,
             "measurement_count": statistics.count,
             "insufficient_data": True,
-            **bounds,
         }
 
     return {
-        **days,
+        **period,
         "mean": _round(statistics.mean),
         "minimum": _round(statistics.minimum),
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
-        **bounds,
+    }
+
+
+def describe_for_model(result: dict[str, Any]) -> dict[str, Any]:
+    """Leave out the bounds: first_day and last_day tell the model the period.
+
+    It took the day of end, which is not included, for the last one, even when it
+    was told not to.
+    """
+    return {
+        name: value for name, value in result.items() if name not in ("start", "end")
     }
 
 
@@ -218,7 +226,7 @@ def _describe_bounds(
 def _describe_days(
     interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, str | None]:
-    """Give the first and the last day, because the model takes end for the last."""
+    """Give the first and the last day of the period, both included."""
     if interval is None:
         return {"first_day": None, "last_day": None}
 
