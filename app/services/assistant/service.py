@@ -24,6 +24,7 @@ from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
 from app.services.assistant.errors import ModelCallsUsedUpError
+from app.services.assistant.filters import decline_filter, names_unsupported_filter
 from app.services.assistant.instructions import build_instructions
 from app.services.assistant.periods import Interval
 from app.services.assistant.tools import (
@@ -38,6 +39,7 @@ from app.services.assistant.tools import (
     describe_for_model,
     describe_period,
     describe_statistics,
+    reports_unsupported_filter,
     validate_requests,
 )
 
@@ -125,6 +127,9 @@ class AssistantService:
         # Also checks the ownership, before the model is contacted.
         data_range = await self._get_data_range(dataset_id=dataset_id, user_id=user_id)
 
+        if names_unsupported_filter(question):
+            return self._decline_filter(question)
+
         messages: list[Message] = [
             SystemMessage(
                 build_instructions(now=now, timezone=timezone, data_range=data_range)
@@ -138,6 +143,9 @@ class AssistantService:
 
             if isinstance(reply, TextAnswer):
                 return AssistantAnswer(answer=reply.text, tool_calls=tool_calls)
+
+            if reports_unsupported_filter(reply.requests):
+                return self._decline_filter(question)
 
             # Results of the last call could not be given to the model any more.
             if call == MAX_MODEL_CALLS:
@@ -182,6 +190,15 @@ class AssistantService:
                 )
 
         raise ModelCallsUsedUpError("no model calls left")
+
+    def _decline_filter(self, question: str) -> AssistantAnswer:
+        """Refuse without any results.
+
+        Tools that ran before are left out: they covered another period than the
+        question.
+        """
+        logger.info("Unsupported filter declined")
+        return AssistantAnswer(answer=decline_filter(question), tool_calls=[])
 
     async def _run(
         self,

@@ -12,9 +12,8 @@ answer in the language of the question, briefly and in plain text.
 
 First check whether the question is about a part of the day (night, morning, \
 evening, after meals, from 8 to 10) or about some days of the week (weekends, \
-Mondays). Such filters are not supported. Then call no tool and answer in one \
-sentence that this filter is not supported and only whole periods are. Give no \
-numbers for the whole period instead, even as an addition.
+Mondays). Such filters are not supported. Then call report_unsupported_filter and \
+no other tool. Never ask for the whole period instead, even as an addition.
 
 For all other questions:
 

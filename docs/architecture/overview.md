@@ -149,7 +149,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 ### Request and Response
 
 - The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
-- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools.
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools or if an [unsupported filter](#unsupported-filters) was declined.
 - Each request is independent. Questions and answers are not stored.
 
 ### Structure
@@ -164,6 +164,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
 | `get_statistics` | a [period](#periods) | `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count` |
+| `report_unsupported_filter` | `filter` | never runs, see [Unsupported Filters](#unsupported-filters) |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
@@ -188,11 +189,21 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 - Every interval is `[start, end)`. Now is captured once per request, so all tools of a question use the same one. `all_data` uses the Data Range read at the start of the request.
 - The arguments are flat, because the first model did not fill in a nested object reliably.
 - `n` is a positive integer that does not reach back before the year 1. Any other period or value is an argument error for the model and is never guessed or converted.
-- Filters by time of day, such as "at night", or by day of the week are not supported. The model is instructed to say so and to give no values for the whole period instead. Both the instructions and the description of the tool say it, because in trials the instructions alone were not enough. This is still guidance and not a guarantee: the backend does not analyse the question.
 - The model is instructed to use `all_data` for a question without a period.
 - `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. The result repeats these bounds, so that a client can show it on its own, and adds the `timezone` of the request. `end` is the bound that was actually used, after cutting at now. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
 - `first_day` and `last_day` in the result are the days of the period in the time zone of the request, both included: 14 and 20 December for the week that ends at 21 December 00:00. They are `null` if the bounds are.
 - The model sees the result without `start` and `end`. In trials it named the day of `end`, which is not included, as the last one, even with an instruction not to. `first_day` and `last_day` are enough to name a calendar period with the year that was chosen, and to say that it has not finished: its last day is then today. `last_days` and `last_hours` are not whole days, so the model is instructed to name them as counted back from now.
+
+#### Unsupported Filters
+
+Filters by time of day, such as "at night", or by day of the week are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are two levels:
+
+1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
+2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`.
+
+- The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline.
+- Only the first level is a guarantee. If the model does not recognise an unlisted wording, it can still request the whole period.
+- The first level also declines questions in which such a word names a whole period, for example "since Monday".
 
 #### Calendar Rules
 
@@ -207,8 +218,9 @@ All periods except `all_data`, `last_days` and `last_hours` follow the calendar:
 ### Request Flow
 
 1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
-2. The model receives the messages. It either answers or requests tools.
-3. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 2 repeats.
+2. A question that names an [unsupported filter](#unsupported-filters) is declined here.
+3. The model receives the messages. It either answers or requests tools.
+4. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 3 repeats.
 
 Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
@@ -251,6 +263,7 @@ The settings are described in the [README](../../README.md#assistant). They are 
 | `Model call finished` | duration, prompt and output tokens |
 | `Tool finished` | tool name, duration |
 | `Tool requests rejected` | number of rejected requests |
+| `Unsupported filter declined` | nothing else |
 | `Question answered` | duration |
 | `Question failed` | stage, error type, reason, duration |
 
