@@ -138,6 +138,34 @@ def test_refusal_without_the_numbers_of_a_result(answer: str, refused: bool):
 
 
 @pytest.mark.parametrize(
+    ("answer", "refused"),
+    [
+        ("It rose by 1.7 mmol/L. Percentages are not supported.", False),
+        ("Выше на **1** ммоль/л. Проценты не поддерживаются.", False),
+        ("Percentages are not supported.", True),
+        # Days are not differences.
+        ("Not supported. I only have whole periods, 1 to 31 October.", True),
+        ("Не поддерживается. Есть данные с 01.10.2026 и с 1.7.2026.", True),
+        ("Не поддерживается. Есть данные с 01.10.", True),
+        ("Not supported. The day 672 is not a count.", True),
+        ("Not supported. The period has 672 measurements.", False),
+        ("Not supported. There are 672 glucose measurements.", False),
+        ("Not supported. The period has 1,672 measurements.", True),
+        ("Не поддерживается. Количество измерений: 672.", False),
+        ("Не поддерживается. Измерений было 672.", False),
+    ],
+)
+def test_difference_belongs_to_the_statistics(answer: str, refused: bool):
+    comparison = {
+        "mean": {"difference": 1.7},
+        "minimum": {"difference": 0.0},
+        "maximum": {"difference": 1.0},
+    }
+
+    assert refuses_without_numbers(answer, STATISTICS, [comparison]) is refused
+
+
+@pytest.mark.parametrize(
     "answer",
     [
         "I cannot give an average for yesterday: there is not enough data.",

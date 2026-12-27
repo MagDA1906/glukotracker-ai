@@ -1,7 +1,7 @@
 """Recognises questions about only some of the time in a period, and refusals."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 # Only whole periods are supported. The real model understood such questions and
@@ -80,7 +80,16 @@ _REFUSAL = re.compile(
     r"|(?:\bnot|n['’]t)\s+(?:available|possible)\b",
     re.IGNORECASE,
 )
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+# Numbers that could be a day or a year do not count, such as 1 October or 01.10: a
+# whole number needs its unit, and values have one decimal.
+_GLUCOSE = re.compile(
+    r"(?<![\d.,])(?:\d+[.,]\d(?![.,]?\d)|\d+(?=[\s*]*(?:mmol|ммоль)))", re.IGNORECASE
+)
+_COUNT = re.compile(
+    r"(?<![\d.,])(\d+)[\s*]*(?:glucose\s+)?(?:измерен|measurement)"
+    r"|(?:измерени[йея]|measurements?)[\s*:(—–-]*(?:(?:было|is|was)\s+)?(\d+)\b",
+    re.IGNORECASE,
+)
 _CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
 
 
@@ -88,20 +97,33 @@ def names_unsupported_filter(question: str) -> bool:
     return _UNSUPPORTED_FILTER.search(_GREETING.sub("", question)) is not None
 
 
-def refuses_without_numbers(answer: str, statistics: Mapping[str, Any]) -> bool:
+def refuses_without_numbers(
+    answer: str,
+    statistics: Mapping[str, Any],
+    comparisons: Iterable[Mapping[str, Any]] = (),
+) -> bool:
     """Tell whether the answer is a refusal that uses nothing of these statistics.
 
     They then cover something else than the question, such as the whole month
     instead of its nights. An answer that is not a refusal keeps its statistics
     even without their numbers, so that a wrong number can be noticed. So does one
     about too little data: there are no values, and it can sound like a refusal.
+    comparisons are those with another period in which these statistics took part.
     """
     if "insufficient_data" in statistics or not _REFUSAL.search(answer):
         return False
 
-    named = {float(number.replace(",", ".")) for number in _NUMBER.findall(answer)}
-    fields = ("mean", "minimum", "maximum", "measurement_count")
-    return named.isdisjoint(statistics[name] for name in fields if name in statistics)
+    counts = {number for match in _COUNT.findall(answer) for number in match}
+    if str(statistics["measurement_count"]) in counts:
+        return False
+
+    named = {float(value.replace(",", ".")) for value in _GLUCOSE.findall(answer)}
+    fields = ("mean", "minimum", "maximum")
+    known = {statistics[name] for name in fields}
+    known.update(
+        comparison[name]["difference"] for comparison in comparisons for name in fields
+    )
+    return named.isdisjoint(known)
 
 
 def word_refusal(question: str) -> str:

@@ -32,6 +32,10 @@ from app.llm.provider import (
     ToolResultMessage,
     UserMessage,
 )
+from app.services.assistant.tools import (
+    UNFINISHED_NOTE,
+    VALUES_NOTE,
+)
 from tests.llm import ScriptedProvider, UseDeadline, UseProvider
 from tests.users import api_client, insert_user
 
@@ -270,6 +274,8 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
         "minimum": 4.2,
         "maximum": 11.8,
         "measurement_count": 4,
+        # Only for the model: a rule next to the values, which it follows better.
+        "note": VALUES_NOTE,
     }
 
 
@@ -315,6 +321,7 @@ async def test_two_periods_are_compared_at_the_same_now(
         "maximum": 8.0,
         "measurement_count": 4,
     }
+    assert second["result"].pop("compared_with")
     assert values(second) == {
         "mean": 8.2,
         "minimum": 5.0,
@@ -329,8 +336,161 @@ async def test_two_periods_are_compared_at_the_same_now(
         assert datetime.fromisoformat(call["arguments"]["end"]) == end
         start = datetime.fromisoformat(call["arguments"]["start"])
         assert end - start == length
-    # Another model call later, now is still the same.
+    # Another model call later, now is still the same. The period is compared with
+    # the other one and not with itself.
+    assert repeated["arguments"] == first["arguments"]
+    [comparison] = repeated["result"].pop("compared_with")
+    assert repeated["result"] == first["result"]
+    assert comparison["start"] == second["result"]["start"]
+
+
+# Four measurements in each. The means are 6.54 and 8.25.
+OCTOBER = [
+    (datetime(2025, 10, 10, hour, tzinfo=UTC), value)
+    for hour, value in enumerate(["5.04", "6.04", "7.04", "8.04"])
+]
+NOVEMBER = [
+    (datetime(2025, 11, 10, hour, tzinfo=UTC), value)
+    for hour, value in enumerate(["5.00", "8.00", "9.00", "11.00"])
+]
+
+
+def month(number: int) -> dict[str, Any]:
+    return {"period": "month", "month": number, "year": 2025}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("in_one_call", [True, False])
+async def test_backend_calculates_the_difference_between_periods(
+    client: AsyncClient, use_provider: UseProvider, in_one_call: bool
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
+    requests = (
+        [statistics(month(10), month(11))]
+        if in_one_call
+        else [statistics(month(10)), statistics(month(11))]
+    )
+    provider = use_provider(ScriptedProvider(*requests, TextAnswer("Done")))
+
+    response = await ask(client, dataset_id, timezone="Europe/Berlin")
+
+    assert response.status_code == 200
+    october, november = response.json()["tool_calls"]
+    assert "compared_with" not in october["result"]
+    days = {"first_day": "2025-10-01", "last_day": "2025-10-31"}
+    in_november = {"first_day": "2025-11-01", "last_day": "2025-11-30"}
+    november_bounds = {
+        "start": "2025-11-01T00:00:00+01:00",
+        "end": "2025-12-01T00:00:00+01:00",
+    }
+
+    def differences(higher_in: dict[str, str]) -> dict[str, Any]:
+        return {
+            # 1.71, although the rounded means are 6.5 and 8.3.
+            "mean": {"difference": 1.7, "higher_in": higher_in},
+            # 5.04 and 5.00
+            "minimum": {"difference": 0.0, "higher_in": None},
+            "maximum": {"difference": 3.0, "higher_in": higher_in},
+        }
+
+    assert (october["result"]["mean"], november["result"]["mean"]) == (6.5, 8.3)
+    assert november["result"]["compared_with"] == [
+        {
+            "start": october["result"]["start"],
+            "end": october["result"]["end"],
+            **days,
+            **differences(november_bounds | in_november),
+        }
+    ]
+    given = provider.calls[-1][0][-1]
+    assert isinstance(given, ToolResultMessage)
+    assert json.loads(given.content)["compared_with"] == [
+        {**days, **differences(in_november)}
+    ]
+
+
+@pytest.mark.anyio
+async def test_each_period_is_compared_once_with_every_earlier_one(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
+    year = {"period": "year", "year": 2025}
+    use_provider(
+        ScriptedProvider(
+            # November is requested twice.
+            statistics(month(11), month(11), month(10), year),
+            TextAnswer("Done"),
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    def means(tool_call: dict[str, Any]) -> list[tuple[str, float, str]]:
+        return [
+            (
+                comparison["first_day"],
+                comparison["mean"]["difference"],
+                comparison["mean"]["higher_in"]["first_day"],
+            )
+            for comparison in tool_call["result"]["compared_with"]
+        ]
+
+    first, repeated, october, whole_year = response.json()["tool_calls"]
     assert repeated == first
+    assert "compared_with" not in first["result"]
+    assert means(october) == [("2025-11-01", 1.7, "2025-11-01")]
+    # 7.395 for the year
+    assert means(whole_year) == [
+        ("2025-11-01", 0.9, "2025-11-01"),
+        ("2025-10-01", 0.9, "2025-01-01"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_higher_period_is_named_even_if_the_rounded_values_are_equal(
+    client: AsyncClient, use_provider: UseProvider
+):
+    moments = [
+        datetime(2025, number, 10, hour, tzinfo=UTC)
+        for number in (10, 11)
+        for hour in range(4)
+    ]
+    dataset_id = await create_dataset(
+        client, measured(*zip(moments, ["8.34"] * 4 + ["8.25"] * 4, strict=True))
+    )
+    use_provider(ScriptedProvider(statistics(month(10), month(11)), TextAnswer("Done")))
+
+    response = await ask(client, dataset_id)
+
+    october, november = (call["result"] for call in response.json()["tool_calls"])
+    assert october["mean"] == november["mean"] == 8.3
+    [comparison] = november["compared_with"]
+    assert comparison["mean"] == {
+        "difference": 0.1,
+        "higher_in": {
+            "start": "2025-10-01T00:00:00+00:00",
+            "end": "2025-11-01T00:00:00+00:00",
+            "first_day": "2025-10-01",
+            "last_day": "2025-10-31",
+        },
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("months", [(10, 11), (11, 10)])
+async def test_withheld_values_are_not_revealed_by_a_difference(
+    client: AsyncClient, use_provider: UseProvider, months: tuple[int, int]
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER[:3]))
+    provider = use_provider(
+        ScriptedProvider(statistics(*map(month, months)), TextAnswer("Done"))
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert "compared_with" not in response.text
+    assert "compared_with" not in str(provider.calls[-1][0][2:])
 
 
 @pytest.mark.anyio
@@ -501,19 +661,26 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "period",
+    ("period", "note"),
     [
-        {"period": "this_month"},
+        ({"period": "this_month"}, {"note": UNFINISHED_NOTE}),
         # The end day has not finished anywhere, whatever the time of the test.
-        {"period": "dates", "start": "01-01", "end": "12-31"},
-        {"period": "last_hours", "n": 5},
-        {"period": "last_months", "n": 2},
-        {"period": "this_year"},
+        (
+            {"period": "dates", "start": "01-01", "end": "12-31"},
+            {"note": UNFINISHED_NOTE},
+        ),
+        ({"period": "this_year"}, {"note": UNFINISHED_NOTE}),
+        # Counted back from now, so there is nothing left of them.
+        ({"period": "last_hours", "n": 5}, {}),
+        ({"period": "last_months", "n": 2}, {}),
     ],
     ids=repr,
 )
 async def test_unfinished_period_ends_now_and_its_last_day_is_today(
-    client: AsyncClient, use_provider: UseProvider, period: dict[str, Any]
+    client: AsyncClient,
+    use_provider: UseProvider,
+    period: dict[str, Any],
+    note: dict[str, str],
 ):
     dataset_id = await create_dataset(client)
     provider = use_provider(ScriptedProvider(statistics(period), TextAnswer("Done")))
@@ -533,13 +700,14 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
     # The client sees the same bounds in both places.
     for bound in ("start", "end"):
         assert result[bound] == tool_call["arguments"][bound]
-    # The model does not see end: only last_day tells it that a period goes on.
+    # The model does not see end, and often did not compare last_day with today.
     messages, _ = provider.calls[1]
     instructions, given = messages[0], messages[-1]
     assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == without_bounds(result)
+    assert json.loads(given.content) == without_bounds(result) | note
+    assert "note" not in result
     assert isinstance(instructions, SystemMessage)
-    assert "If last_day is today" in instructions.content
+    assert "says that the period has not finished yet, say so" in instructions.content
     # The days alone would present the last 5 hours as a whole day.
     assert "they are not whole days" in instructions.content
 
@@ -662,6 +830,8 @@ async def test_model_is_given_the_days_that_the_period_includes(
         "timezone": timezone,
         "measurement_count": 0,
         "insufficient_data": True,
+        # Not for the last week on Monday 00:00, although it ends now too.
+        **({"note": UNFINISHED_NOTE} if period == {"period": "today"} else {}),
     }
     assert isinstance(instructions, SystemMessage)
     assert "from first_day to last_day, both included" in instructions.content
@@ -755,8 +925,21 @@ async def test_refusal_in_the_words_of_the_model_leaves_no_values(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("numbers", "months", "compared"),
+    [
+        ("The mean is 5.0 mmol/L.", [9], False),
+        # The comparison with September is left out together with September.
+        ("The mean is 9.0 mmol/L.", [10], False),
+        ("The mean rose by 4.0 mmol/L.", [9, 10], True),
+    ],
+)
 async def test_partial_refusal_keeps_only_the_results_it_uses(
-    client: AsyncClient, use_provider: UseProvider
+    client: AsyncClient,
+    use_provider: UseProvider,
+    numbers: str,
+    months: list[int],
+    compared: bool,
 ):
     dataset_id = await create_dataset(
         client,
@@ -766,17 +949,14 @@ async def test_partial_refusal_keeps_only_the_results_it_uses(
             for day in range(1, 5)
         ],
     )
-    september, october = (
-        {"period": "month", "month": month, "year": 2025} for month in (9, 10)
-    )
-    answer = "The mean is 5.0 mmol/L. The other filter is not supported."
-    use_provider(ScriptedProvider(statistics(september, october), TextAnswer(answer)))
+    answer = f"{numbers} The other filter is not supported."
+    use_provider(ScriptedProvider(statistics(month(9), month(10)), TextAnswer(answer)))
 
     response = await ask(client, dataset_id)
 
-    [tool_call] = response.json()["tool_calls"]
-    assert tool_call["arguments"]["month"] == 9
-    assert tool_call["result"]["mean"] == 5.0
+    tool_calls = response.json()["tool_calls"]
+    assert [call["arguments"]["month"] for call in tool_calls] == months
+    assert ("compared_with" in tool_calls[-1]["result"]) is compared
 
 
 @pytest.mark.anyio

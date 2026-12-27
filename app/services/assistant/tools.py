@@ -1,7 +1,7 @@
-"""The tools the model may request and the form in which it sees their results."""
+"""The tools the model may request, their results and the form in which it sees them."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -11,7 +11,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
 from app.services.analytics.data_range import DataRange
-from app.services.analytics.statistics import GlucoseStatistics
+from app.services.analytics.statistics import (
+    ComparedValues,
+    GlucoseStatistics,
+    compare_statistics,
+)
+from app.services.assistant.filters import refuses_without_numbers
 from app.services.assistant.periods import (
     PERIOD_EXAMPLES,
     PERIOD_PARAMETERS,
@@ -23,6 +28,16 @@ from app.services.assistant.periods import (
 
 # Fewer would reveal single values. It lowers that risk but does not remove it.
 MIN_MEASUREMENTS = 4
+
+# Next to the values, because the model did not recall the same rule from the
+# instructions when it was asked for a percentage.
+VALUES_NOTE = (
+    "Repeat these numbers as they are and never calculate another one from them. Only"
+    " if the question asks for one, such as a percentage or the spread between minimum"
+    " and maximum, say that it is not supported."
+)
+# The model often did not mention it when it had to compare last_day with today.
+UNFINISHED_NOTE = "This period has not finished yet: say so in the answer."
 
 DATA_RANGE_TOOL = ToolDefinition(
     name="get_dataset_data_range",
@@ -40,6 +55,9 @@ STATISTICS_TOOL = ToolDefinition(
         " measurements in one period. Call it once for each period."
         " first_day and last_day in the result are the days of the period, both"
         " included."
+        " If you asked for other periods before, compared_with in the result has the"
+        " differences from each of them, already calculated. higher_in is the period"
+        " with the higher value."
         " Never call it if the question is about only some of the time in a period:"
         " values for the whole period would be misleading. Call"
         " report_unsupported_filter instead."
@@ -80,8 +98,29 @@ class StatisticsRequest:
     # None if there is no data that the period could cover.
     interval: Interval | None
 
+    @property
+    def unfinished(self) -> bool:
+        return self.interval is not None and self.interval.unfinished
+
+
+@dataclass(frozen=True)
+class PeriodStatistics:
+    """Exact values, so that differences are not calculated from rounded ones."""
+
+    interval: Interval | None
+    statistics: GlucoseStatistics
+
 
 ValidRequest = DataRangeRequest | StatisticsRequest
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A tool that ran, with the arguments that were actually used."""
+
+    name: str
+    arguments: dict[str, Any]
+    result: dict[str, Any]
 
 
 class RejectedRequestsError(Exception):
@@ -191,12 +230,19 @@ def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, 
 
 
 def describe_statistics(
-    statistics: GlucoseStatistics, interval: Interval | None, timezone: ZoneInfo
+    current: PeriodStatistics,
+    timezone: ZoneInfo,
+    *,
+    earlier: Sequence[PeriodStatistics] = (),
 ) -> dict[str, Any]:
-    """Give the values with the period they are for, or without them if too few."""
+    """Give the values with the period they are for, or without them if too few.
+
+    The differences from the earlier periods come with them, because the model
+    calculates them itself if it has only the values, even when told not to.
+    """
+    statistics = current.statistics
     period = {
-        **_describe_bounds(interval, timezone),
-        **_describe_days(interval, timezone),
+        **_describe_interval(current.interval, timezone),
         "timezone": timezone.key,
     }
 
@@ -212,23 +258,150 @@ def describe_statistics(
             "insufficient_data": True,
         }
 
+    comparisons = _describe_comparisons(current, earlier, timezone)
+
     return {
         **period,
         "mean": _round(statistics.mean),
         "minimum": _round(statistics.minimum),
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
+        **({"compared_with": comparisons} if comparisons else {}),
     }
 
 
-def describe_for_model(result: dict[str, Any]) -> dict[str, Any]:
-    """Leave out the bounds of a period, which first_day and last_day replace.
+def _describe_comparisons(
+    current: PeriodStatistics, earlier: Sequence[PeriodStatistics], timezone: ZoneInfo
+) -> list[dict[str, Any]]:
+    comparisons: dict[Interval | None, dict[str, Any]] = {}
+    period = _describe_interval(current.interval, timezone)
+    for other in earlier:
+        # The difference would reveal values that were withheld.
+        if other.statistics.count < MIN_MEASUREMENTS:
+            continue
 
-    The model took the day of end, which is not included, for the last one, even
-    when it was told not to.
+        comparison = compare_statistics(current.statistics, other.statistics)
+        # A period can be requested again.
+        if comparison is None or other.interval == current.interval:
+            continue
+
+        other_period = _describe_interval(other.interval, timezone)
+        comparisons[other.interval] = {
+            **other_period,
+            "mean": _describe_compared(comparison.mean, period, other_period),
+            "minimum": _describe_compared(comparison.minimum, period, other_period),
+            "maximum": _describe_compared(comparison.maximum, period, other_period),
+        }
+
+    return list(comparisons.values())
+
+
+def _describe_compared(
+    values: ComparedValues,
+    first_period: dict[str, str | None],
+    second_period: dict[str, str | None],
+) -> dict[str, Any]:
+    """Name the period with the higher value instead of giving a sign or a direction.
+
+    The model took "lower" for the direction of the other period, saw that it
+    contradicted the values, and subtracted them itself.
     """
+    difference = _round(values.difference)
+    higher_in = first_period if values.first > values.second else second_period
     return {
-        name: value for name, value in result.items() if name not in ("start", "end")
+        "difference": difference,
+        # The values alone do not tell it: both can be the same after rounding.
+        "higher_in": higher_in if difference else None,
+    }
+
+
+def leave_out_refused(answer: str, tool_calls: Sequence[ToolCall]) -> list[ToolCall]:
+    """Leave out statistics that a refusal does not use, and comparisons with them."""
+
+    def bounds(period: dict[str, Any]) -> tuple[str | None, str | None]:
+        return period["start"], period["end"]
+
+    results = [call.result for call in tool_calls if call.name == STATISTICS_TOOL.name]
+    refused = set()
+    for result in results:
+        comparisons = [
+            comparison
+            for other in results
+            for comparison in other.get("compared_with", [])
+            if bounds(result) in (bounds(other), bounds(comparison))
+        ]
+        if refuses_without_numbers(answer, result, comparisons):
+            refused.add(bounds(result))
+
+    kept = []
+    for call in tool_calls:
+        if call.name == STATISTICS_TOOL.name:
+            if bounds(call.result) in refused:
+                continue
+
+            result = dict(call.result)
+            comparisons = [
+                comparison
+                for comparison in result.pop("compared_with", [])
+                if bounds(comparison) not in refused
+            ]
+            if comparisons:
+                result["compared_with"] = comparisons
+            call = replace(call, result=result)
+
+        kept.append(call)
+
+    return kept
+
+
+def describe_for_model(
+    result: dict[str, Any], *, unfinished: bool = False
+) -> dict[str, Any]:
+    """Leave out the bounds of periods, and add what the model must not forget.
+
+    first_day and last_day replace the bounds. The model took the day of end, which
+    is not included, for the last one, even when it was told not to.
+
+    The bounds stay in a comparison of periods with the same days, such as the last
+    3 and the last 12 hours, because nothing else tells these apart.
+    """
+    described = _leave_out_bounds(result)
+    if "compared_with" in described:
+        periods = [_days_of(period) for period in (result, *result["compared_with"])]
+        described["compared_with"] = [
+            comparison
+            if periods.count(_days_of(comparison)) > 1
+            else _leave_out_bounds(comparison)
+            for comparison in result["compared_with"]
+        ]
+    notes = [UNFINISHED_NOTE] if unfinished else []
+    if "mean" in described:
+        notes.append(VALUES_NOTE)
+    if notes:
+        described["note"] = " ".join(notes)
+
+    return described
+
+
+def _days_of(period: dict[str, Any]) -> tuple[str | None, str | None]:
+    return period["first_day"], period["last_day"]
+
+
+def _leave_out_bounds(period: dict[str, Any]) -> dict[str, Any]:
+    """Leave them out of the periods in higher_in as well."""
+    return {
+        name: _leave_out_bounds(value) if isinstance(value, dict) else value
+        for name, value in period.items()
+        if name not in ("start", "end")
+    }
+
+
+def _describe_interval(
+    interval: Interval | None, timezone: ZoneInfo
+) -> dict[str, str | None]:
+    return {
+        **_describe_bounds(interval, timezone),
+        **_describe_days(interval, timezone),
     }
 
 
