@@ -163,13 +163,54 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 | Tool | Arguments | Result |
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
-| `get_statistics` | a [period](#periods) | `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count` |
+| `get_statistics` | a [period](#periods) | `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count`, and `compared_with` if other periods were requested before |
 | `report_unsupported_filter` | none | never runs, see [Unsupported Filters](#unsupported-filters) |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
 - With fewer than 4 measurements in the period, the result of `get_statistics` is only `start`, `end`, `first_day`, `last_day`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
-- To compare two periods, the model requests the tool twice. It is instructed to give both values and no difference.
+- To compare periods, the model requests the tool for each of them. The backend calculates the differences, see [Comparisons](#comparisons).
+
+#### Comparisons
+
+The model must not calculate, but with only two values it often subtracted them itself, even when told not to. So the result of `get_statistics` has the differences from every other period requested before it in the same question:
+
+```json
+"compared_with": [
+  {
+    "start": "2026-10-01T00:00:00+02:00",
+    "end": "2026-11-01T00:00:00+01:00",
+    "first_day": "2026-10-01",
+    "last_day": "2026-10-31",
+    "mean": {
+      "difference": 1.7,
+      "higher_in": {
+        "start": "2026-11-01T00:00:00+01:00",
+        "end": "2026-12-01T00:00:00+01:00",
+        "first_day": "2026-11-01",
+        "last_day": "2026-11-30"
+      }
+    },
+    "minimum": {"difference": 0.0, "higher_in": null},
+    "maximum": {
+      "difference": 3.0,
+      "higher_in": {
+        "start": "2026-11-01T00:00:00+01:00",
+        "end": "2026-12-01T00:00:00+01:00",
+        "first_day": "2026-11-01",
+        "last_day": "2026-11-30"
+      }
+    }
+  }
+]
+```
+
+- `start`, `end`, `first_day` and `last_day` are those of the other period.
+- `difference` is never negative. `higher_in` is the period with the higher value, and is `null` if the difference is 0.0. With a direction instead ("lower"), the model took it for that of the wrong period, saw a contradiction and subtracted the values itself.
+- The difference is calculated from the exact values and rounded once. It can therefore differ by 0.1 from the difference between the rounded values: 6.54 and 8.25 are shown as 6.5 and 8.3, and the difference is 1.7.
+- The field is absent if there is nothing to compare with. A period with too few measurements is never compared, because the difference would reveal the withheld values.
+- As in the result itself, the model does not see `start` and `end`. The exception is periods with the same days as another one in the result, such as the last 3 and the last 12 hours: nothing else tells them apart.
+- Percentages, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`.
 
 ### Periods
 
@@ -195,7 +236,7 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 - The model is instructed to use `all_data` for a question without a period.
 - `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. The result repeats these bounds, so that a client can show it on its own, and adds the `timezone` of the request. `end` is the bound that was actually used, after cutting at now. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
 - `first_day` and `last_day` in the result are the days of the period in the time zone of the request, both included: 14 and 20 December for the week that ends at 21 December 00:00. They are `null` if the bounds are.
-- The model sees the result without `start` and `end`. In trials it named the day of `end`, which is not included, as the last one, even with an instruction not to. `first_day` and `last_day` are enough to name a calendar period with the year that was chosen, and to say that it has not finished: its last day is then today. Periods counted back from now do not begin with a whole day, so the model is instructed to name them that way.
+- The model sees the result without `start` and `end`, and with the `note` described above. In trials it named the day of `end`, which is not included, as the last one, even with an instruction not to. `first_day` and `last_day` are enough to name a calendar period with the year that was chosen. If the period was cut at now, the `note` says that it has not finished yet: when the model had to compare `last_day` with today itself, it often did not mention it. Periods counted back from now do not begin with a whole day, so the model is instructed to name them that way.
 
 #### Unsupported Filters
 
@@ -203,7 +244,7 @@ Questions can only be about the periods above. Filters by time of day, such as "
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.
-3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
+3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number, including the differences, and the comparisons with it. A whole number counts only with its unit or as a number of measurements, because it could be a day. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
 - Only the first level is a guarantee. If the model does not recognise an unlisted wording at all, it can still answer with values for the whole period.
@@ -246,7 +287,7 @@ Each database read is its own short transaction, so no connection is held while 
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
 - Nothing of this is logged, see [Logging](#logging). Validation errors do not repeat the question, and errors do not include provider details.
-- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing.
+- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing: numbers in an answer are not checked at run time.
 
 ### Errors
 

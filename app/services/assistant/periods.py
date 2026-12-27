@@ -1,7 +1,7 @@
 """The periods the model may name. Only the backend computes their bounds."""
 
 from calendar import monthrange
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import MAXYEAR, MINYEAR, UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
@@ -188,6 +188,9 @@ class Interval:
 
     start: datetime
     end: datetime
+    # Whether a period of the calendar was cut at now. end alone does not tell it: at
+    # midnight yesterday ends now too. The same bounds are still the same interval.
+    unfinished: bool = field(default=False, compare=False)
 
 
 class PeriodError(ValueError):
@@ -227,9 +230,8 @@ def compute_interval(
             " Omit the year unless the question names it."
         )
 
-    return Interval(
-        _start_of(first, timezone), min(_start_of(last + DAY, timezone), now)
-    )
+    end = _start_of(last + DAY, timezone)
+    return Interval(_start_of(first, timezone), min(end, now), unfinished=end > now)
 
 
 def _compute_all_data(*, now: datetime, data_range: DataRange) -> Interval | None:

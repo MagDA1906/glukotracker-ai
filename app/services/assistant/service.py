@@ -4,7 +4,6 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -26,7 +25,6 @@ from app.services.analytics.statistics import GlucoseStatistics, calculate_stati
 from app.services.assistant.errors import ModelCallsUsedUpError
 from app.services.assistant.filters import (
     names_unsupported_filter,
-    refuses_without_numbers,
     word_refusal,
 )
 from app.services.assistant.instructions import build_instructions
@@ -36,13 +34,16 @@ from app.services.assistant.tools import (
     STATISTICS_TOOL,
     TOOL_DEFINITIONS,
     DataRangeRequest,
+    PeriodStatistics,
     RejectedRequestsError,
     StatisticsRequest,
+    ToolCall,
     ValidRequest,
     describe_data_range,
     describe_for_model,
     describe_period,
     describe_statistics,
+    leave_out_refused,
     reports_unsupported_filter,
     validate_requests,
 )
@@ -51,15 +52,6 @@ logger = logging.getLogger(__name__)
 
 MAX_MODEL_CALLS = 4
 MAX_TOOL_CALLS = 8
-
-
-@dataclass(frozen=True)
-class ToolCall:
-    """A tool that ran, with the arguments that were actually used."""
-
-    name: str
-    arguments: dict[str, Any]
-    result: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -141,6 +133,8 @@ class AssistantService:
             UserMessage(question),
         ]
         tool_calls: list[ToolCall] = []
+        # Filled by the tools that run.
+        earlier: list[PeriodStatistics] = []
 
         for call in range(1, MAX_MODEL_CALLS + 1):
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
@@ -148,12 +142,7 @@ class AssistantService:
             if isinstance(reply, TextAnswer):
                 return AssistantAnswer(
                     answer=reply.text,
-                    tool_calls=[
-                        tool_call
-                        for tool_call in tool_calls
-                        if tool_call.name != STATISTICS_TOOL.name
-                        or not refuses_without_numbers(reply.text, tool_call.result)
-                    ],
+                    tool_calls=leave_out_refused(reply.text, tool_calls),
                 )
 
             if reports_unsupported_filter(reply.requests):
@@ -186,7 +175,11 @@ class AssistantService:
             for request in valid_requests:
                 started = time.monotonic()
                 tool_call = await self._run(
-                    request, dataset_id=dataset_id, user_id=user_id, timezone=timezone
+                    request,
+                    dataset_id=dataset_id,
+                    user_id=user_id,
+                    timezone=timezone,
+                    earlier=earlier,
                 )
                 logger.info(
                     "Tool finished: name=%s duration=%.2fs",
@@ -197,7 +190,13 @@ class AssistantService:
                 messages.append(
                     ToolResultMessage(
                         tool_call.name,
-                        json.dumps(describe_for_model(tool_call.result)),
+                        json.dumps(
+                            describe_for_model(
+                                tool_call.result,
+                                unfinished=isinstance(request, StatisticsRequest)
+                                and request.unfinished,
+                            )
+                        ),
                     )
                 )
 
@@ -218,7 +217,9 @@ class AssistantService:
         dataset_id: UUID,
         user_id: UUID,
         timezone: ZoneInfo,
+        earlier: list[PeriodStatistics],
     ) -> ToolCall:
+        """Run the tool. Statistics are compared with the earlier and added to them."""
         match request:
             case DataRangeRequest():
                 data_range = await self._get_data_range(
@@ -233,10 +234,13 @@ class AssistantService:
                 statistics = await self._get_statistics(
                     interval, dataset_id=dataset_id, user_id=user_id
                 )
+                current = PeriodStatistics(interval, statistics)
+                result = describe_statistics(current, timezone, earlier=earlier)
+                earlier.append(current)
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
                     arguments=describe_period(period, interval, timezone),
-                    result=describe_statistics(statistics, interval, timezone),
+                    result=result,
                 )
 
     async def _get_statistics(
