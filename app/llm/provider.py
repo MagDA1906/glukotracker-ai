@@ -1,7 +1,7 @@
 """What the application needs from a language model, whoever provides it."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Protocol
 
 
@@ -47,6 +47,9 @@ class ToolRequests:
     """Tools the model wants to run. Also a message, when repeated back to it."""
 
     requests: tuple[ToolRequest, ...]
+    # The thinking that led to the requests. It is only for the model itself, which
+    # would otherwise start anew after every tool: never show or log it.
+    thinking: str | None = field(default=None, repr=False)
 
 
 Message = SystemMessage | UserMessage | ToolRequests | ToolResultMessage
