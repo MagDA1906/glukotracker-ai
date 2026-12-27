@@ -761,6 +761,8 @@ async def test_model_is_told_twice_to_report_a_filter(
     [(messages, tools)] = provider.calls
     assert isinstance(messages[0], SystemMessage)
     assert "part of the day" in messages[0].content
+    # Without this it gave values for the whole month to "while I was at work".
+    assert "some activity" in messages[0].content
     assert "report_unsupported_filter" in messages[0].content
     [statistics_tool] = [tool for tool in tools if tool.name == "get_statistics"]
     assert "parts of the day" in statistics_tool.description

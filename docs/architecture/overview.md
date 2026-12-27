@@ -196,7 +196,7 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 
 #### Unsupported Filters
 
-Filters by time of day, such as "at night", or by day of the week are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
+Filters by time of day, such as "at night", by day of the week or by what the User was doing, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.

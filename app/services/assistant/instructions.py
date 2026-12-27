@@ -10,9 +10,10 @@ INSTRUCTIONS = """\
 You answer questions about one dataset of glucose measurements in mmol/L. Always \
 answer in the language of the question, briefly and in plain text.
 
-First check whether the question is about a part of the day (night, morning, \
-evening, after meals, from 8 to 10) or about some days of the week (weekends, \
-Mondays). Such filters are not supported. Then call report_unsupported_filter and \
+First check whether the question is only about a part of the day (night, morning, \
+evening, after meals, from 8 to 10), some days of the week (weekends, Mondays) or \
+the time of some activity or state (during sport, while ill). Such filters are not \
+supported. Then call report_unsupported_filter and \
 no other tool. Never ask for the whole period instead, even as an addition.
 
 For all other questions:

@@ -41,8 +41,9 @@ STATISTICS_TOOL = ToolDefinition(
         " first_day and last_day in the result are the days of the period, both"
         " included."
         " Never call it if the question is about nights, mornings, other parts of"
-        " the day or days of the week: it cannot filter by them, and values for the"
-        " whole period would be misleading. Call report_unsupported_filter instead."
+        " the day, days of the week or the time of some activity: it cannot filter by"
+        " them, and values for the whole period would be misleading. Call"
+        " report_unsupported_filter instead."
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
     parameters=PERIOD_PARAMETERS,
@@ -54,14 +55,18 @@ STATISTICS_TOOL = ToolDefinition(
 UNSUPPORTED_FILTER_TOOL = ToolDefinition(
     name="report_unsupported_filter",
     description=(
-        "Call this, and no other tool, if the question is about a part of the day"
-        " (night, morning, after meals, from 8 to 10) or about some days of the week"
-        " (weekends, Mondays)."
+        "Call this, and no other tool, if the question is only about a part of the"
+        " day (night, morning, after meals, from 8 to 10), some days of the week"
+        " (weekends, Mondays) or the time of some activity or state (during sport,"
+        " while ill)."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "filter": {"type": "string", "enum": ["part_of_day", "days_of_week"]}
+            "filter": {
+                "type": "string",
+                "enum": ["part_of_day", "days_of_week", "activity"],
+            }
         },
         "required": ["filter"],
         "additionalProperties": False,

@@ -1,4 +1,4 @@
-"""Recognises and declines questions about parts of the day or days of the week."""
+"""Recognises and declines questions about only some of the time in a period."""
 
 import re
 from collections.abc import Mapping
@@ -50,7 +50,10 @@ _DAYS_OF_WEEK = (
     # Not "средняя" or "в среднем", which are about the mean.
     r"\bсред(?:а|у|ы|е|ой|ам|ами|ах)\b",
 )
-_UNSUPPORTED_FILTER = re.compile("|".join(_PART_OF_DAY + _DAYS_OF_WEEK), re.IGNORECASE)
+_ACTIVITY = (r"\bwork-?outs?\b", r"\bexercis", r"\bтренировк", r"\bтренировок\b")
+_UNSUPPORTED_FILTER = re.compile(
+    "|".join(_PART_OF_DAY + _DAYS_OF_WEEK + _ACTIVITY), re.IGNORECASE
+)
 _GREETING = re.compile(
     r"\bgood\s+(?:morning|afternoon|evening|night)\b"
     r"|\bдобр(?:ое|ого)\s+утр[оа]\b|\bдобр(?:ый|ого)\s+вечера?\b"
@@ -94,13 +97,15 @@ def word_refusal(question: str) -> str:
     """
     if _CYRILLIC.search(question):
         return (
-            "Фильтр по времени суток или дням недели не поддерживается."
+            "Такой фильтр не поддерживается: нельзя отобрать данные по времени суток,"
+            " дням недели или занятиям."
             " Можно спросить только о целом периоде: например, о дне, неделе,"
             " месяце или диапазоне дат. По вопросам лечения обратитесь к врачу."
         )
 
     return (
-        "Filters by time of day or day of the week are not supported."
+        "Such a filter is not supported: data cannot be selected by time of day,"
+        " day of the week or activity."
         " You can only ask about a whole period, such as a day, a week, a month"
         " or a range of dates. For advice on treatment, ask your doctor."
     )

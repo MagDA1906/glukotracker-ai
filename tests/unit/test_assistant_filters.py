@@ -46,6 +46,9 @@ from app.services.assistant.filters import (
         "Какая средняя глюкоза после 18 часов?",
         "Какая средняя глюкоза в сб и вс?",
         "Good evening! What was my average at night?",
+        "What was my average after workouts in October?",
+        "How low was I while exercising last week?",
+        "Какой минимум был после тренировок в прошлом месяце?",
     ],
 )
 def test_filter_is_recognised(question: str):
