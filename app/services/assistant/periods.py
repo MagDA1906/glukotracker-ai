@@ -39,6 +39,16 @@ class LastHours(_Period):
     n: PositiveInt
 
 
+class LastWeeks(_Period):
+    period: Literal["last_weeks"]
+    n: PositiveInt
+
+
+class LastMonths(_Period):
+    period: Literal["last_months"]
+    n: PositiveInt
+
+
 class CurrentOrPrevious(_Period):
     period: Literal[
         "today",
@@ -47,6 +57,8 @@ class CurrentOrPrevious(_Period):
         "previous_week",
         "this_month",
         "previous_month",
+        "this_year",
+        "previous_year",
     ]
 
 
@@ -54,6 +66,11 @@ class Month(_Period):
     period: Literal["month"]
     month: MonthNumber
     year: Year | None = None
+
+
+class WholeYear(_Period):
+    period: Literal["year"]
+    year: Year
 
 
 class Dates(_Period):
@@ -66,7 +83,15 @@ class Dates(_Period):
 
 
 Period = Annotated[
-    AllData | LastDays | LastHours | CurrentOrPrevious | Month | Dates,
+    AllData
+    | LastHours
+    | LastDays
+    | LastWeeks
+    | LastMonths
+    | CurrentOrPrevious
+    | Month
+    | WholeYear
+    | Dates,
     Field(discriminator="period"),
 ]
 
@@ -74,9 +99,10 @@ Period = Annotated[
 PERIOD_EXAMPLES = (
     '{"period": "all_data"} for all data,'
     ' {"period": "last_days", "n": 7} for the last 7 days,'
-    ' {"period": "last_hours", "n": 24} for the last 24 hours,'
+    ' {"period": "last_months", "n": 3} for the last 3 months,'
     ' {"period": "previous_week"} for the last calendar week,'
     ' {"period": "month", "month": 11} for November,'
+    ' {"period": "this_year"} for this year,'
     ' {"period": "dates", "start": "11-05", "end": "11-12"} for 5 to 12 November'
 )
 
@@ -88,8 +114,10 @@ PERIOD_PARAMETERS: dict[str, Any] = {
             "type": "string",
             "enum": [
                 "all_data",
-                "last_days",
                 "last_hours",
+                "last_days",
+                "last_weeks",
+                "last_months",
                 "today",
                 "yesterday",
                 "this_week",
@@ -97,22 +125,25 @@ PERIOD_PARAMETERS: dict[str, Any] = {
                 "this_month",
                 "previous_month",
                 "month",
+                "this_year",
+                "previous_year",
+                "year",
                 "dates",
             ],
             "description": (
                 "Only the name of the kind. n, month, start, end and year are"
                 " separate arguments next to it."
-                " last_days and last_hours are counted back from the current"
-                " time, not in calendar days. The others follow the calendar;"
-                " weeks begin on Monday. dates is one day or any range of days."
+                " The kinds with last_ are counted back from the current time. The"
+                " others follow the calendar; weeks begin on Monday. dates is one"
+                " day or any range of days."
             ),
         },
         "n": {
             "type": "integer",
             "minimum": 1,
             "description": (
-                "Number of days or hours. Required for last_days and"
-                " last_hours, omitted for the others."
+                "Number of hours, days, weeks or months. Required for the kinds"
+                " with last_, omitted for the others."
             ),
         },
         "month": {
@@ -139,8 +170,9 @@ PERIOD_PARAMETERS: dict[str, Any] = {
         "year": {
             "type": "integer",
             "description": (
-                "Year of month, or of the start of dates. Omit it unless the"
-                " question names a year: the latest one is used."
+                "Required for year. Also the year of month or of the start of"
+                " dates: omit it there unless the question names a year, the latest"
+                " one is used."
             ),
         },
     },
@@ -174,11 +206,17 @@ def compute_interval(
             return _compute_last(n, DAY, now=now)
         case LastHours(n=n):
             return _compute_last(n, timedelta(hours=1), now=now)
+        case LastWeeks(n=n):
+            return _compute_last(n, 7 * DAY, now=now)
+        case LastMonths(n=n):
+            return _compute_last_months(n, now=now, timezone=timezone)
         case CurrentOrPrevious():
             first, last = _days_of_current_or_previous(period, today)
         case Month(month=month, year=year):
             first = date(year or _latest_year(month, 1, today), month, 1)
             last = _last_of_month(first)
+        case WholeYear(year=year):
+            first, last = _days_of_year(year)
         case Dates():
             first, last = _days_of_dates(period, today)
 
@@ -211,6 +249,23 @@ def _compute_last(n: int, unit: timedelta, *, now: datetime) -> Interval:
         raise PeriodError("n is too large.") from None
 
 
+def _compute_last_months(n: int, *, now: datetime, timezone: ZoneInfo) -> Interval:
+    """Begin on the same day and time n months ago, or on the last day there was."""
+    local = now.astimezone(timezone)
+    year, month_index = divmod(local.year * 12 + local.month - 1 - n, 12)
+    if year < MINYEAR:
+        raise PeriodError("n is too large.")
+
+    month = month_index + 1
+    day = min(local.day, monthrange(year, month)[1])
+    try:
+        start = local.replace(year=year, month=month, day=day).astimezone(UTC)
+    except OverflowError:
+        raise PeriodError("n is too large.") from None
+
+    return Interval(start, now)
+
+
 def _days_of_current_or_previous(
     period: CurrentOrPrevious, today: date
 ) -> tuple[date, date]:
@@ -232,6 +287,15 @@ def _days_of_current_or_previous(
         case "previous_month":
             last = first_of_month - DAY
             return last.replace(day=1), last
+        case "this_year":
+            return _days_of_year(today.year)
+        case "previous_year":
+            return _days_of_year(today.year - 1)
+
+
+def _days_of_year(year: int) -> tuple[date, date]:
+    """Return the first and the last day."""
+    return date(year, 1, 1), date(year, 12, 31)
 
 
 def _days_of_dates(period: Dates, today: date) -> tuple[date, date]:

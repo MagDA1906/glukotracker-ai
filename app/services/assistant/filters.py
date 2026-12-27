@@ -99,13 +99,16 @@ def word_refusal(question: str) -> str:
         return (
             "Такой фильтр не поддерживается: нельзя отобрать данные по времени суток,"
             " дням недели или занятиям."
-            " Можно спросить только о целом периоде: например, о дне, неделе,"
-            " месяце или диапазоне дат. По вопросам лечения обратитесь к врачу."
+            " Можно спросить о датах, целых днях, неделях, месяцах и годах или о"
+            " последних часах, днях, неделях и месяцах: например, «вчера»,"
+            " «на прошлой неделе», «в этом году»."
+            " По вопросам лечения обратитесь к врачу."
         )
 
     return (
         "Such a filter is not supported: data cannot be selected by time of day,"
         " day of the week or activity."
-        " You can only ask about a whole period, such as a day, a week, a month"
-        " or a range of dates. For advice on treatment, ask your doctor."
+        " You can ask about dates, whole days, weeks, months and years, or the last"
+        " hours, days, weeks and months, for example yesterday, last week or this"
+        " year. For advice on treatment, ask your doctor."
     )

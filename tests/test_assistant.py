@@ -398,6 +398,11 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
         {"period": "last_days"},
         {"period": "last_days", "n": 0},
         {"period": "last_hours", "n": -1},
+        {"period": "last_weeks"},
+        {"period": "last_months", "n": 0},
+        {"period": "year"},
+        {"period": "year", "year": "2025"},
+        {"period": "this_year", "year": 2026},
         {"period": "last_days", "n": 1.5},
         {"period": "last_days", "n": "7"},
         {"period": "last_days", "n": True},
@@ -502,6 +507,8 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
         # The end day has not finished anywhere, whatever the time of the test.
         {"period": "dates", "start": "01-01", "end": "12-31"},
         {"period": "last_hours", "n": 5},
+        {"period": "last_months", "n": 2},
+        {"period": "this_year"},
     ],
     ids=repr,
 )
@@ -584,6 +591,14 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-12-01T00:00:00+01:00",
             "2026-11-30",
         ),
+        (
+            "2026-12-26T10:30:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_year"},
+            "2025-01-01T00:00:00+01:00",
+            "2026-01-01T00:00:00+01:00",
+            "2025-12-31",
+        ),
         # Midnight: today has begun, although nothing of it is over.
         (
             "2026-12-20T23:00:00+00:00",
@@ -594,7 +609,15 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-12-21",
         ),
     ],
-    ids=["week", "Monday 00:00", "new year", "clock change", "month", "midnight"],
+    ids=[
+        "week",
+        "Monday 00:00",
+        "new year",
+        "clock change",
+        "month",
+        "year",
+        "midnight",
+    ],
 )
 async def test_model_is_given_the_days_that_the_period_includes(
     client: AsyncClient,
@@ -645,7 +668,7 @@ async def test_model_is_given_the_days_that_the_period_includes(
 
 
 FOUR_MEASUREMENTS = [*MEASUREMENTS, {"measured_at": "2026-11-20T12:00Z", "value": "6"}]
-UNSUPPORTED_FILTER = ToolRequest("report_unsupported_filter", {"filter": "part_of_day"})
+UNSUPPORTED_FILTER = ToolRequest("report_unsupported_filter", {})
 
 
 def assert_declined(response: Response, language: str) -> None:
@@ -760,12 +783,14 @@ async def test_model_is_told_twice_to_report_a_filter(
     # With the instructions alone the real model still gave values at times.
     [(messages, tools)] = provider.calls
     assert isinstance(messages[0], SystemMessage)
-    assert "part of the day" in messages[0].content
-    # Without this it gave values for the whole month to "while I was at work".
-    assert "some activity" in messages[0].content
+    # "Activity" is there because it gave values for the whole month to a question
+    # about the time at work.
+    rule = "only some of the time in such a period"
+    assert rule in messages[0].content
+    assert "an activity" in messages[0].content
     assert "report_unsupported_filter" in messages[0].content
     [statistics_tool] = [tool for tool in tools if tool.name == "get_statistics"]
-    assert "parts of the day" in statistics_tool.description
+    assert "only some of the time in a period" in statistics_tool.description
     assert "report_unsupported_filter" in statistics_tool.description
 
 
@@ -1283,7 +1308,6 @@ async def test_logs_of_a_declined_filter_do_not_quote_the_question(
     text = logged()
     assert_nothing_private(text)
     assert text.count("Unsupported filter declined") == 2
-    assert "part_of_day" not in text
 
 
 def refuse(request: Request) -> Response:

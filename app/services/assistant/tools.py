@@ -40,9 +40,8 @@ STATISTICS_TOOL = ToolDefinition(
         " measurements in one period. Call it once for each period."
         " first_day and last_day in the result are the days of the period, both"
         " included."
-        " Never call it if the question is about nights, mornings, other parts of"
-        " the day, days of the week or the time of some activity: it cannot filter by"
-        " them, and values for the whole period would be misleading. Call"
+        " Never call it if the question is about only some of the time in a period:"
+        " values for the whole period would be misleading. Call"
         " report_unsupported_filter instead."
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
@@ -51,26 +50,14 @@ STATISTICS_TOOL = ToolDefinition(
 
 # It never runs: requesting it ends the work with tools. The real model tends to
 # request some tool even after it has decided to decline, so it needs one for that.
-# Nothing reads the argument: the call alone is enough.
 UNSUPPORTED_FILTER_TOOL = ToolDefinition(
     name="report_unsupported_filter",
     description=(
-        "Call this, and no other tool, if the question is only about a part of the"
-        " day (night, morning, after meals, from 8 to 10), some days of the week"
-        " (weekends, Mondays) or the time of some activity or state (during sport,"
-        " while ill)."
+        "Call this, and no other tool, if the question is about only some of the time"
+        " in a period: a part of the day, clock times, some days of the week or the"
+        " time of an activity. It takes no arguments."
     ),
-    parameters={
-        "type": "object",
-        "properties": {
-            "filter": {
-                "type": "string",
-                "enum": ["part_of_day", "days_of_week", "activity"],
-            }
-        },
-        "required": ["filter"],
-        "additionalProperties": False,
-    },
+    parameters={"type": "object", "properties": {}, "additionalProperties": False},
 )
 
 TOOL_DEFINITIONS = (UNSUPPORTED_FILTER_TOOL, DATA_RANGE_TOOL, STATISTICS_TOOL)

@@ -12,6 +12,7 @@ from app.services.assistant.periods import (
     Interval,
     LastDays,
     LastHours,
+    LastWeeks,
     Period,
     PeriodError,
     compute_interval,
@@ -52,20 +53,25 @@ def data_range(first: datetime, last: datetime) -> DataRange:
             LastHours(period="last_hours", n=36),
             datetime(2026, 12, 24, 22, 30, 15, 123456, tzinfo=UTC),
         ),
+        (
+            LastWeeks(period="last_weeks", n=2),
+            datetime(2026, 12, 12, 10, 30, 15, 123456, tzinfo=UTC),
+        ),
     ],
     ids=str,
 )
-def test_last_days_and_hours_are_exact_durations_until_now(
+def test_last_hours_days_and_weeks_are_exact_durations_until_now(
     period: Period, start: datetime
 ):
     # The data does not matter: the period can be outside of it.
     assert compute(period, NOW) == Interval(start, NOW)
 
 
+@pytest.mark.parametrize("period", ["last_days", "last_weeks", "last_months"])
 @pytest.mark.parametrize("n", [10**6, 10**30])
-def test_period_before_the_calendar_is_an_error(n: int):
-    with pytest.raises(PeriodError):
-        compute(LastDays(period="last_days", n=n), NOW)
+def test_period_before_the_calendar_is_an_error(period: str, n: int):
+    with pytest.raises(PeriodError, match="n is too large"):
+        compute(PERIOD.validate_python({"period": period, "n": n}), NOW)
 
 
 FIRST = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
@@ -226,6 +232,23 @@ def compute_calendar(
         ),
         # In Santiago clocks went forward at midnight, so the day began at 01:00.
         ("2026-09-06 12:00", "America/Santiago", "today", "2026-09-06 04:00", None),
+        ("2026-12-26 10:30", "Europe/Berlin", "this_year", "2025-12-31 23:00", None),
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            "previous_year",
+            "2024-12-31 23:00",
+            "2025-12-31 23:00",
+        ),
+        # 2027 has begun in Tokyo, but not yet in New York.
+        ("2026-12-31 16:00", "Asia/Tokyo", "this_year", "2026-12-31 15:00", None),
+        (
+            "2026-12-31 16:00",
+            "America/New_York",
+            "previous_year",
+            "2025-01-01 05:00",
+            "2026-01-01 05:00",
+        ),
         # 29 February of a leap year.
         (
             "2028-03-01 12:00",
@@ -320,6 +343,50 @@ def test_month_without_a_year_is_the_latest_that_has_begun(
     now: str, timezone: str, month: int, start: str, end: str
 ):
     assert compute_calendar(now, timezone, "month", month=month) == (start, end)
+
+
+@pytest.mark.parametrize(
+    ("now", "timezone", "n", "start"),
+    [
+        ("2026-12-26 10:30", "UTC", 1, "2026-11-26 10:30"),
+        ("2027-01-05 15:00", "America/New_York", 3, "2026-10-05 14:00"),
+        ("2026-12-26 10:30", "UTC", 24, "2024-12-26 10:30"),
+        # The day does not exist in the earlier month, so it is the last one there.
+        ("2026-05-31 10:30", "UTC", 3, "2026-02-28 10:30"),
+        ("2028-03-31 10:30", "UTC", 1, "2028-02-29 10:30"),
+        # The same time of day in Berlin, although clocks went back in October.
+        ("2026-12-15 09:30", "Europe/Berlin", 2, "2026-10-15 08:30"),
+        # The first day of a month in Tokyo, the last one of the month before in UTC.
+        ("2026-11-30 16:00", "Asia/Tokyo", 1, "2026-10-31 16:00"),
+    ],
+)
+def test_last_months_begin_on_the_same_day_and_time_of_an_earlier_month(
+    now: str, timezone: str, n: int, start: str
+):
+    assert compute_calendar(now, timezone, "last_months", n=n) == (start, now)
+
+
+@pytest.mark.parametrize(
+    ("now", "timezone", "year", "start", "end"),
+    [
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            2025,
+            "2024-12-31 23:00",
+            "2025-12-31 23:00",
+        ),
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            2026,
+            "2025-12-31 23:00",
+            "2026-12-26 10:30",
+        ),
+    ],
+)
+def test_named_year(now: str, timezone: str, year: int, start: str, end: str):
+    assert compute_calendar(now, timezone, "year", year=year) == (start, end)
 
 
 def test_month_with_a_year_is_not_replaced_by_a_later_one():
@@ -497,6 +564,8 @@ def test_date_that_does_not_exist_is_an_error(
             "dates",
             {"start": "12-27", "end": "12-28", "year": 2026},
         ),
+        ("2026-12-26 10:30", "UTC", "year", {"year": 2027}),
+        ("2026-12-26 10:30", "UTC", "year", {"year": 9999}),
         # January has begun in Tokyo, but not yet in New York.
         (
             "2026-12-31 16:00",

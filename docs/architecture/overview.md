@@ -179,11 +179,14 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 |---|---|
 | `{"period": "all_data"}` | From the first measurement to 15 minutes after the last, but not beyond now. The 15 minutes are the time a measurement is valid for |
 | `{"period": "last_days", "n": 7}` | Exactly `n` × 24 hours back from now, whatever the calendar or clock changes |
-| `{"period": "last_hours", "n": 12}` | Exactly `n` hours back from now |
+| `{"period": "last_hours", "n": 12}`, `last_weeks` | Exactly `n` hours or `n` × 7 × 24 hours back from now |
+| `{"period": "last_months", "n": 3}` | From the same day and time `n` months ago in the time zone of the request until now. If that month is too short, from its last day |
 | `{"period": "today"}`, `yesterday` | The calendar day |
 | `{"period": "this_week"}`, `previous_week` | From Monday 00:00 to the next Monday 00:00 |
 | `{"period": "this_month"}`, `previous_month` | The calendar month |
+| `{"period": "this_year"}`, `previous_year` | The calendar year |
 | `{"period": "month", "month": 11, "year": 2026}` | That month. `year` is optional |
+| `{"period": "year", "year": 2025}` | That year |
 | `{"period": "dates", "start": "11-05", "end": "11-12", "year": 2026}` | From the first day to the last one, which is included. Days are `MM-DD`. `year` is optional and is the year of the start |
 
 - Every interval is `[start, end)`. Now is captured once per request, so all tools of a question use the same one. `all_data` uses the Data Range read at the start of the request.
@@ -192,11 +195,11 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 - The model is instructed to use `all_data` for a question without a period.
 - `arguments` in `tool_calls` hold the requested period and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. The result repeats these bounds, so that a client can show it on its own, and adds the `timezone` of the request. `end` is the bound that was actually used, after cutting at now. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
 - `first_day` and `last_day` in the result are the days of the period in the time zone of the request, both included: 14 and 20 December for the week that ends at 21 December 00:00. They are `null` if the bounds are.
-- The model sees the result without `start` and `end`. In trials it named the day of `end`, which is not included, as the last one, even with an instruction not to. `first_day` and `last_day` are enough to name a calendar period with the year that was chosen, and to say that it has not finished: its last day is then today. `last_days` and `last_hours` are not whole days, so the model is instructed to name them as counted back from now.
+- The model sees the result without `start` and `end`. In trials it named the day of `end`, which is not included, as the last one, even with an instruction not to. `first_day` and `last_day` are enough to name a calendar period with the year that was chosen, and to say that it has not finished: its last day is then today. Periods counted back from now do not begin with a whole day, so the model is instructed to name them that way.
 
 #### Unsupported Filters
 
-Filters by time of day, such as "at night", by day of the week or by what the User was doing, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
+Questions can only be about the periods above. Filters by time of day, such as "at night", by day of the week or by what the User was doing, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.
@@ -208,7 +211,7 @@ Filters by time of day, such as "at night", by day of the week or by what the Us
 
 #### Calendar Rules
 
-All periods except `all_data`, `last_days` and `last_hours` follow the calendar:
+All periods except `all_data` and those counted back from now (`last_hours`, `last_days`, `last_weeks`, `last_months`) follow the calendar:
 
 - Bounds are midnights in the time zone of the request, converted to UTC. A day in which clocks change therefore has 23 or 25 hours. If clocks skip midnight, the day begins when they are changed.
 - A period that has not finished is cut at now.

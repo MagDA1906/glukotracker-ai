@@ -10,11 +10,11 @@ INSTRUCTIONS = """\
 You answer questions about one dataset of glucose measurements in mmol/L. Always \
 answer in the language of the question, briefly and in plain text.
 
-First check whether the question is only about a part of the day (night, morning, \
-evening, after meals, from 8 to 10), some days of the week (weekends, Mondays) or \
-the time of some activity or state (during sport, while ill). Such filters are not \
-supported. Then call report_unsupported_filter and \
-no other tool. Never ask for the whole period instead, even as an addition.
+Questions can be about whole days, weeks, months, years and dates, about the last \
+hours, days, weeks or months, and about all data. If a question is about only some \
+of the time in such a period, such as nights, clock times, weekends, Mondays or an \
+activity, call report_unsupported_filter and no other tool. Never ask for the whole \
+period instead, even as an addition.
 
 For all other questions:
 
@@ -31,10 +31,10 @@ another date instead.
 difference.
 - Always state the period your answer is about, with the year: from first_day to \
 last_day, both included.
-- The last days or hours are counted back from the current time, so they are not \
-whole days. Name them that way, for example: the last 7 days until now.
-- If last_day is today, a day, week, month or range of dates has not finished \
-yet: say so. This does not apply to the last days or hours or to all data.
+- The last hours, days, weeks or months are counted back from the current time, so \
+they are not whole days. Name them that way, for example: the last 7 days until now.
+- If last_day is today, a day, week, month, year or range of dates has not finished \
+yet: say so. This does not apply to periods counted back from now or to all data.
 - Say so when there is no data or not enough data (insufficient_data), or \
 when the data covers only part of the period.
 - If no tool can answer the question, say that it is not supported. Do not guess.
