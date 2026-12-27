@@ -52,6 +52,11 @@ from app.services.assistant.filters import (
         "What was my maximum at work last month?",
         "Какой максимум был в прошлом месяце, пока я был на работе?",
         "Какой максимум был в прошлом месяце, пока я спал?",
+        "Какой минимум был в октябре, пока спал?",
+        "Какой минимум был в октябре, когда я крепко спала?",
+        "Был ли сахар высоким днём в ноябре?",
+        "At 8 am I was low last month, what was the average?",
+        "What was my average during work last week?",
     ],
 )
 def test_filter_is_recognised(question: str):
@@ -88,6 +93,7 @@ def test_filter_is_recognised(question: str):
         "Сравни вчерашний день с сегодняшним днём.",
         "In 2025 am I better than in 2026?",
         "Сахар спал за последнюю неделю?",
+        "Спал ли сахар за последнюю неделю?",
         "Растёт ли средняя глюкоза с каждым днём?",
         "Какая средняя глюкоза за первую половину ноября?",
         "Какая средняя глюкоза с начала месяца?",
@@ -113,9 +119,17 @@ STATISTICS = {"mean": 7.4, "minimum": 4.0, "maximum": 11.8, "measurement_count":
         ("Минимум 4 ммоль/л. Время в диапазоне не поддерживается.", False),
         ("Максимум 11,8 ммоль/л. Время в диапазоне не поддерживается.", False),
         ("Нельзя отобрать данные по ночам.", True),
+        ("Среднее за ночь не может быть рассчитано.", True),
+        ("Данные по ночам недоступны.", True),
+        ("Данные по ночам не доступны.", True),
         ("Data for nights is not available.", True),
+        ("Data for nights isn't available.", True),
+        ("Selecting nights is not possible.", True),
+        ("I could not select nights.", True),
+        ("I couldn't select nights.", True),
         # A wrong value must stay next to the result that shows the right one.
         ("The mean was 9.9 mmol/L.", False),
+        ("Среднее 9,9 ммоль/л. Нельзя менять лечение без врача.", False),
         ("Glucose was higher in November than in October.", False),
     ],
 )

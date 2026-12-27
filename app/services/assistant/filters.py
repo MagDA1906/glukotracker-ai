@@ -12,7 +12,7 @@ from typing import Any
 _PART_OF_DAY = (
     # Clock times: 22:00, 8 am, 8 o'clock, с 8 до 10 часов.
     r"\d{1,2}:\d{2}\b",
-    r"(?<!\d)\d{1,2}\s*(?:am\b(?! I\b)|pm\b|a\.m\.|p\.m\.|o['’]clock\b)",
+    r"(?<!\d)\d{1,2}\s*(?:am\b|pm\b|a\.m\.|p\.m\.|o['’]clock\b)",
     r"\b(?:с|между)\s+\d{1,2}\s+(?:до|и)\s+\d{1,2}\s+час",
     r"\b(?:после|до)\s+\d{1,2}\s+час",
     r"\btimes?\s+of\s+(?:the\s+)?day\b",
@@ -28,15 +28,19 @@ _PART_OF_DAY = (
     r"\bутр(?:о|а|у|е|ом|ам|ами|ах)\b",
     r"\bутренн",
     r"\bвечер",
-    # Not "с каждым днём" or "с предыдущим днём", which are about whole days.
-    r"(?<![иы]м )\bдн[её]м\b",
+    # Not "с каждым днём" or "с предыдущим днём", which are about whole days. Other
+    # adjectives do not count: "был ли сахар высоким днём" is about a part of it.
+    r"(?<!каждым )(?<!предыдущим )(?<!прошлым )(?<!вчерашним )(?<!сегодняшним )"
+    r"\bдн[её]м\b",
     r"\bдневн\w+\s+(?:врем|час)",
     r"\bполовин\w+\s+дня\b",
     r"\b(?:полноч|полуноч|полдень|полудн|рассвет|закат)",
     r"\b(?:завтрак|обед|ужин|натощак|голодный\s+желудок)",
     r"\b(?:после|до)\s+(?:еды|сна|при[её]м(?:а|ов)\s+пищи)\b",
     r"\b(?:перед\s+(?:едой|сном)|во\s+сне)\b",
-    r"\b(?:я\s+спала?|сплю)\b",
+    # Not "сахар спал", which means that it fell.
+    r"(?<!сахар )(?<!глюкоза )(?<!уровень )\bспала?\b(?!\s+ли\b)",
+    r"\bсплю\b",
 )
 _DAYS_OF_WEEK = (
     r"\bdays?\s+of\s+the\s+week\b",
@@ -67,10 +71,13 @@ _GREETING = re.compile(
     re.IGNORECASE,
 )
 _REFUSAL = re.compile(
-    r"не\s+поддерж|неподдерж|не\s+мо(?:гу|жет)\b|невозможно|нельзя|недоступ"
+    r"не\s+поддерж|неподдерж|не\s+могу\b|невозможно|не\s?доступ"
+    # Not "нельзя менять лечение", which can follow an answer.
+    r"|\b(?:нельзя|не\s+может)\s+(?:быть\s+)?"
+    r"(?:отобра|отфильтр|выбра|выдел|посчит|рассчит|вычисл|получ|определ|предостав)"
     r"|(?:\bnot|n['’]t)\s+(?:\w+\s+)?support|\bunsupported"
     r"|\b(?:cannot|can['’]t|could\s+not|couldn['’]t|unable)\b"
-    r"|\bnot\s+(?:available|possible)\b",
+    r"|(?:\bnot|n['’]t)\s+(?:available|possible)\b",
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
