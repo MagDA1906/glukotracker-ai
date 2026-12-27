@@ -190,7 +190,9 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 
 1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
 2. The model receives the messages. It either answers or requests tools.
-3. Requested tools run, their results are added to the messages, and step 2 repeats.
+3. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 2 repeats.
+
+Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
 Each database read is its own short transaction, so no connection is held while the model works.
 
@@ -205,7 +207,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 ### Privacy Boundary
 
-- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions and tool results.
+- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
@@ -216,9 +218,11 @@ Each database read is its own short transaction, so no connection is held while 
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, or the model calls are used up without an answer.
-- `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned an error status.
+- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, or the model calls are used up without an answer.
+- `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
+
+Ollama reports a malformed tool request with the status 500, as it does for its own failures. OllamaProvider recognises it by the beginning of the error text, which is not logged. It knows the errors of the parsers for Qwen models. With another family of models, a malformed tool request can still be reported as `503`. A tool request that the model did not finish can come back as text with its markup, which is a `502` too. If Ollama drops it and keeps only the text before it, it cannot be told apart from an answer.
 
 The settings are described in the [README](../../README.md#assistant). They are read by `app/api/config.py`, so Alembic does not need them. Creating the provider makes no connection, so the API starts without Ollama.
 
