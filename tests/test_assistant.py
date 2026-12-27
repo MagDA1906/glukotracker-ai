@@ -522,13 +522,15 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
     # The client sees the same bounds in both places.
     for bound in ("start", "end"):
         assert result[bound] == tool_call["arguments"][bound]
-    # The model can only tell it from the last day.
+    # The model does not see end: only last_day tells it that a period goes on.
     messages, _ = provider.calls[1]
     instructions, given = messages[0], messages[-1]
     assert isinstance(given, ToolResultMessage)
     assert json.loads(given.content) == without_bounds(result)
     assert isinstance(instructions, SystemMessage)
     assert "If last_day is today" in instructions.content
+    # The days alone would present the last 5 hours as a whole day.
+    assert "they are not whole days" in instructions.content
 
 
 @pytest.mark.anyio

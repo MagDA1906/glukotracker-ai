@@ -31,8 +31,10 @@ another date instead.
 difference.
 - Always state the period your answer is about, with the year: from first_day to \
 last_day, both included.
+- The last days or hours are counted back from the current time, so they are not \
+whole days. Name them that way, for example: the last 7 days until now.
 - If last_day is today, a day, week, month or range of dates has not finished \
-yet: say so. This does not apply to the last days or hours.
+yet: say so. This does not apply to the last days or hours or to all data.
 - Say so when there is no data or not enough data (insufficient_data), or \
 when the data covers only part of the period.
 - If no tool can answer the question, say that it is not supported. Do not guess.

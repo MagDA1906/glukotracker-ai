@@ -204,10 +204,10 @@ def describe_statistics(
 
 
 def describe_for_model(result: dict[str, Any]) -> dict[str, Any]:
-    """Leave out the bounds: first_day and last_day tell the model the period.
+    """Leave out the bounds of a period, which first_day and last_day replace.
 
-    It took the day of end, which is not included, for the last one, even when it
-    was told not to.
+    The model took the day of end, which is not included, for the last one, even
+    when it was told not to.
     """
     return {
         name: value for name, value in result.items() if name not in ("start", "end")
