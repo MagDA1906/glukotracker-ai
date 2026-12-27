@@ -3,8 +3,8 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any, Self
 from uuid import UUID, uuid4
 
 import pytest
@@ -203,6 +203,18 @@ def statistics(*periods: dict[str, Any]) -> ToolRequests:
 ALL_DATA = {"period": "all_data"}
 
 
+def values(tool_call: dict[str, Any]) -> dict[str, Any]:
+    """The result of statistics without its period."""
+    period = {"start", "end", "first_day", "last_day", "timezone"}
+    assert tool_call["result"].keys() >= period
+    return {k: v for k, v in tool_call["result"].items() if k not in period}
+
+
+def without_bounds(result: dict[str, Any]) -> dict[str, Any]:
+    """What the model sees of the result that the client gets."""
+    return {k: v for k, v in result.items() if k not in {"start", "end"}}
+
+
 def measured(*measurements: tuple[datetime, str]) -> list[dict[str, str]]:
     return [
         {"measured_at": measured_at.isoformat(), "value": value}
@@ -221,7 +233,15 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
     response = await ask(client, dataset_id, timezone="Asia/Tokyo")
 
     assert response.status_code == 200
+    bounds = {
+        "start": "2026-11-01T15:30:00+09:00",
+        "end": "2026-12-06T06:30:00+09:00",
+    }
     result = {
+        **bounds,
+        "first_day": "2026-11-01",
+        "last_day": "2026-12-06",
+        "timezone": "Asia/Tokyo",
         # 29.56 / 4 = 7.39
         "mean": 7.4,
         "minimum": 4.2,
@@ -231,18 +251,22 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
     assert response.json()["tool_calls"] == [
         {
             "name": "get_statistics",
-            "arguments": {
-                "period": "all_data",
-                "start": "2026-11-01T15:30:00+09:00",
-                "end": "2026-12-06T06:30:00+09:00",
-            },
+            "arguments": {"period": "all_data", **bounds},
             "result": result,
         }
     ]
     given = provider.calls[1][0][-1]
     assert isinstance(given, ToolResultMessage)
     assert given.tool_name == "get_statistics"
-    assert json.loads(given.content) == result
+    assert json.loads(given.content) == {
+        "first_day": "2026-11-01",
+        "last_day": "2026-12-06",
+        "timezone": "Asia/Tokyo",
+        "mean": 7.4,
+        "minimum": 4.2,
+        "maximum": 11.8,
+        "measurement_count": 4,
+    }
 
 
 @pytest.mark.anyio
@@ -256,12 +280,8 @@ async def test_half_is_rounded_up(client: AsyncClient, use_provider: UseProvider
 
     response = await ask(client, dataset_id)
 
-    assert response.json()["tool_calls"][0]["result"] == {
-        "mean": 6.5,
-        "minimum": 4.3,
-        "maximum": 8.7,
-        "measurement_count": 4,
-    }
+    result = response.json()["tool_calls"][0]["result"]
+    assert (result["mean"], result["minimum"], result["maximum"]) == (6.5, 4.3, 8.7)
 
 
 @pytest.mark.anyio
@@ -285,13 +305,13 @@ async def test_two_periods_are_compared_at_the_same_now(
 
     assert response.status_code == 200
     first, second, repeated = response.json()["tool_calls"]
-    assert first["result"] == {
+    assert values(first) == {
         "mean": 6.5,
         "minimum": 5.0,
         "maximum": 8.0,
         "measurement_count": 4,
     }
-    assert second["result"] == {
+    assert values(second) == {
         "mean": 8.2,
         "minimum": 5.0,
         "maximum": 15.0,
@@ -328,12 +348,12 @@ async def test_too_few_measurements_give_no_values(
     response = await ask(client, dataset_id)
 
     assert response.status_code == 200
-    expected = {"measurement_count": count, "insufficient_data": True}
+    [tool_call] = response.json()["tool_calls"]
     # Equal dicts: the other fields are absent, not null.
-    assert response.json()["tool_calls"][0]["result"] == expected
+    assert values(tool_call) == {"measurement_count": count, "insufficient_data": True}
     given = provider.calls[1][0][-1]
     assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == expected
+    assert json.loads(given.content) == without_bounds(tool_call["result"])
 
 
 @pytest.mark.anyio
@@ -350,7 +370,15 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
         {
             "name": "get_statistics",
             "arguments": {"period": "all_data", "start": None, "end": None},
-            "result": {"measurement_count": 0, "insufficient_data": True},
+            "result": {
+                "start": None,
+                "end": None,
+                "first_day": None,
+                "last_day": None,
+                "timezone": "UTC",
+                "measurement_count": 0,
+                "insufficient_data": True,
+            },
         }
     ]
 
@@ -366,12 +394,27 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
         {"period": "last_days"},
         {"period": "last_days", "n": 0},
         {"period": "last_hours", "n": -1},
+        {"period": "last_weeks"},
+        {"period": "last_months", "n": 0},
+        {"period": "year"},
+        {"period": "year", "year": "2025"},
+        {"period": "this_year", "year": 2026},
         {"period": "last_days", "n": 1.5},
         {"period": "last_days", "n": "7"},
         {"period": "last_days", "n": True},
         {"period": "last_days", "n": 10**30},
         {"period": "all_data", "n": 7},
         {"period": "all_data", "dataset_id": "x"},
+        {"period": "yesterday", "n": 1},
+        {"period": "month"},
+        {"period": "month", "month": 0},
+        {"period": "month", "month": 13},
+        {"period": "month", "month": "11"},
+        {"period": "month", "month": 11, "year": 0},
+        {"period": "month", "month": 11, "year": 10000},
+        {"period": "dates", "start": "11-05"},
+        {"period": "dates", "start": "2026-11-05", "end": "2026-11-12"},
+        {"period": "dates", "start": "11-5", "end": "11-12"},
     ],
     ids=repr,
 )
@@ -389,6 +432,283 @@ async def test_invalid_period_is_not_guessed(
     messages, _ = provider.calls[1]
     [error] = errors_given(messages)
     assert "Invalid arguments" in error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("period", "start", "end"),
+    [
+        (
+            {"period": "month", "month": 10, "year": 2025},
+            # Clocks go back on 26 October.
+            "2025-10-01T00:00:00+02:00",
+            "2025-11-01T00:00:00+01:00",
+        ),
+        (
+            {"period": "dates", "start": "10-01", "end": "10-31", "year": 2025},
+            "2025-10-01T00:00:00+02:00",
+            "2025-11-01T00:00:00+01:00",
+        ),
+    ],
+    ids=["month", "dates"],
+)
+async def test_calendar_period_follows_the_time_zone_of_the_request(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    period: dict[str, Any],
+    start: str,
+    end: str,
+):
+    dataset_id = await create_dataset(
+        client,
+        [
+            {"measured_at": "2025-09-30T21:59:59Z", "value": "15.00"},
+            {"measured_at": "2025-09-30T22:00:00Z", "value": "5.00"},
+            {"measured_at": "2025-10-10T12:00:00Z", "value": "6.00"},
+            {"measured_at": "2025-10-20T12:00:00Z", "value": "7.00"},
+            {"measured_at": "2025-10-31T22:59:59Z", "value": "8.00"},
+            {"measured_at": "2025-10-31T23:00:00Z", "value": "15.00"},
+        ],
+    )
+    use_provider(ScriptedProvider(statistics(period), TextAnswer("6.5")))
+
+    response = await ask(client, dataset_id, timezone="Europe/Berlin")
+
+    assert response.status_code == 200
+    assert response.json()["tool_calls"] == [
+        {
+            "name": "get_statistics",
+            # The bounds replace the days that were requested.
+            "arguments": period | {"start": start, "end": end},
+            "result": {
+                "start": start,
+                "end": end,
+                "first_day": "2025-10-01",
+                "last_day": "2025-10-31",
+                "timezone": "Europe/Berlin",
+                "mean": 6.5,
+                "minimum": 5.0,
+                "maximum": 8.0,
+                "measurement_count": 4,
+            },
+        }
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "period",
+    [
+        {"period": "this_month"},
+        # The end day has not finished anywhere, whatever the time of the test.
+        {"period": "dates", "start": "01-01", "end": "12-31"},
+        {"period": "last_hours", "n": 5},
+        {"period": "last_months", "n": 2},
+        {"period": "this_year"},
+    ],
+    ids=repr,
+)
+async def test_unfinished_period_ends_now_and_its_last_day_is_today(
+    client: AsyncClient, use_provider: UseProvider, period: dict[str, Any]
+):
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(statistics(period), TextAnswer("Done")))
+    before = datetime.now(UTC)
+
+    response = await ask(client, dataset_id, timezone="Asia/Tokyo")
+
+    after = datetime.now(UTC)
+    [tool_call] = response.json()["tool_calls"]
+    result = tool_call["result"]
+    assert result["timezone"] == "Asia/Tokyo"
+    end = datetime.fromisoformat(result["end"])
+    assert before <= end <= after
+    assert end.utcoffset() == timedelta(hours=9)
+    # The day that has begun belongs to the period.
+    assert result["last_day"] == end.date().isoformat()
+    # The client sees the same bounds in both places.
+    for bound in ("start", "end"):
+        assert result[bound] == tool_call["arguments"][bound]
+    # The model does not see end: only last_day tells it that a period goes on.
+    messages, _ = provider.calls[1]
+    instructions, given = messages[0], messages[-1]
+    assert isinstance(given, ToolResultMessage)
+    assert json.loads(given.content) == without_bounds(result)
+    assert isinstance(instructions, SystemMessage)
+    assert "If last_day is today" in instructions.content
+    # The days alone would present the last 5 hours as a whole day.
+    assert "they are not whole days" in instructions.content
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("now", "timezone", "period", "start", "end", "last_day"),
+    [
+        (
+            "2026-12-26T10:30:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_week"},
+            "2026-12-14T00:00:00+01:00",
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-20",
+        ),
+        # The first moment after that week. In UTC it is still Sunday.
+        (
+            "2026-12-20T23:00:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_week"},
+            "2026-12-14T00:00:00+01:00",
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-20",
+        ),
+        # The week ends in the next year.
+        (
+            "2027-01-05T15:00:00+00:00",
+            "America/New_York",
+            {"period": "previous_week"},
+            "2026-12-28T00:00:00-05:00",
+            "2027-01-04T00:00:00-05:00",
+            "2027-01-03",
+        ),
+        # Clocks went forward on the last day.
+        (
+            "2026-03-31T10:00:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_week"},
+            "2026-03-23T00:00:00+01:00",
+            "2026-03-30T00:00:00+02:00",
+            "2026-03-29",
+        ),
+        (
+            "2026-12-26T10:30:00+00:00",
+            "Europe/Berlin",
+            {"period": "month", "month": 11},
+            "2026-11-01T00:00:00+01:00",
+            "2026-12-01T00:00:00+01:00",
+            "2026-11-30",
+        ),
+        (
+            "2026-12-26T10:30:00+00:00",
+            "Europe/Berlin",
+            {"period": "previous_year"},
+            "2025-01-01T00:00:00+01:00",
+            "2026-01-01T00:00:00+01:00",
+            "2025-12-31",
+        ),
+        # Midnight: today has begun, although nothing of it is over.
+        (
+            "2026-12-20T23:00:00+00:00",
+            "Europe/Berlin",
+            {"period": "today"},
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-21T00:00:00+01:00",
+            "2026-12-21",
+        ),
+    ],
+    ids=[
+        "week",
+        "Monday 00:00",
+        "new year",
+        "clock change",
+        "month",
+        "year",
+        "midnight",
+    ],
+)
+async def test_model_is_given_the_days_that_the_period_includes(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    now: str,
+    timezone: str,
+    period: dict[str, Any],
+    start: str,
+    end: str,
+    last_day: str,
+):
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromisoformat(now).astimezone(tz)
+
+    monkeypatch.setattr("app.services.assistant.service.datetime", FixedDatetime)
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(statistics(period), TextAnswer("Done")))
+
+    response = await ask(client, dataset_id, timezone=timezone)
+
+    assert response.status_code == 200
+    [tool_call] = response.json()["tool_calls"]
+    assert tool_call["result"] == {
+        "start": start,
+        "end": end,
+        "first_day": start[:10],
+        "last_day": last_day,
+        "timezone": timezone,
+        "measurement_count": 0,
+        "insufficient_data": True,
+    }
+    messages, _ = provider.calls[1]
+    instructions, given = messages[0], messages[-1]
+    assert isinstance(given, ToolResultMessage)
+    # Without end: the model named its day, which is not included, as the last one.
+    assert json.loads(given.content) == {
+        "first_day": start[:10],
+        "last_day": last_day,
+        "timezone": timezone,
+        "measurement_count": 0,
+        "insufficient_data": True,
+    }
+    assert isinstance(instructions, SystemMessage)
+    assert "from first_day to last_day, both included" in instructions.content
+
+
+@pytest.mark.anyio
+async def test_year_that_was_not_named_is_not_in_the_arguments(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client)
+    use_provider(
+        ScriptedProvider(
+            statistics({"period": "month", "month": 1}), TextAnswer("No data")
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    arguments = response.json()["tool_calls"][0]["arguments"]
+    assert arguments.keys() == {"period", "month", "start", "end"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("period", "explanation"),
+    [
+        (
+            {"period": "dates", "start": "02-29", "end": "02-29", "year": 2025},
+            "2025-02-29 does not exist",
+        ),
+        ({"period": "month", "month": 1, "year": 9000}, "in the future"),
+    ],
+    ids=["date that does not exist", "future"],
+)
+async def test_impossible_period_is_explained_and_not_moved(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    period: dict[str, Any],
+    explanation: str,
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    answer = "There is no such period."
+    provider = use_provider(ScriptedProvider(statistics(period), TextAnswer(answer)))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert response.json() == {"answer": answer, "tool_calls": []}
+    [error] = errors_given(provider.calls[1][0])
+    assert explanation in error
+    assert "do not use another period" in error
 
 
 @pytest.mark.anyio
