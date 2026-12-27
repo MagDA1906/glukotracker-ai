@@ -35,6 +35,7 @@ from app.services.assistant.tools import (
     StatisticsRequest,
     ValidRequest,
     describe_data_range,
+    describe_for_model,
     describe_period,
     describe_statistics,
     validate_requests,
@@ -149,6 +150,7 @@ class AssistantService:
                     reply.requests,
                     allowance=MAX_TOOL_CALLS - len(tool_calls),
                     now=now,
+                    timezone=timezone,
                     data_range=data_range,
                 )
             except RejectedRequestsError as rejection:
@@ -173,7 +175,10 @@ class AssistantService:
                 )
                 tool_calls.append(tool_call)
                 messages.append(
-                    ToolResultMessage(tool_call.name, json.dumps(tool_call.result))
+                    ToolResultMessage(
+                        tool_call.name,
+                        json.dumps(describe_for_model(tool_call.result)),
+                    )
                 )
 
         raise ModelCallsUsedUpError("no model calls left")
@@ -203,7 +208,7 @@ class AssistantService:
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
                     arguments=describe_period(period, interval, timezone),
-                    result=describe_statistics(statistics),
+                    result=describe_statistics(statistics, interval, timezone),
                 )
 
     async def _get_statistics(
