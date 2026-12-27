@@ -24,7 +24,11 @@ from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
 from app.services.assistant.errors import ModelCallsUsedUpError
-from app.services.assistant.filters import decline_filter, names_unsupported_filter
+from app.services.assistant.filters import (
+    names_unsupported_filter,
+    refuses_without_numbers,
+    word_refusal,
+)
 from app.services.assistant.instructions import build_instructions
 from app.services.assistant.periods import Interval
 from app.services.assistant.tools import (
@@ -142,7 +146,15 @@ class AssistantService:
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
 
             if isinstance(reply, TextAnswer):
-                return AssistantAnswer(answer=reply.text, tool_calls=tool_calls)
+                return AssistantAnswer(
+                    answer=reply.text,
+                    tool_calls=[
+                        tool_call
+                        for tool_call in tool_calls
+                        if tool_call.name != STATISTICS_TOOL.name
+                        or not refuses_without_numbers(reply.text, tool_call.result)
+                    ],
+                )
 
             if reports_unsupported_filter(reply.requests):
                 return self._decline_filter(question)
@@ -192,13 +204,12 @@ class AssistantService:
         raise ModelCallsUsedUpError("no model calls left")
 
     def _decline_filter(self, question: str) -> AssistantAnswer:
-        """Refuse without any results.
+        """Refuse without any results, also of tools that ran before.
 
-        Tools that ran before are left out: they covered another period than the
-        question.
+        They are not about what the question asked for.
         """
         logger.info("Unsupported filter declined")
-        return AssistantAnswer(answer=decline_filter(question), tool_calls=[])
+        return AssistantAnswer(answer=word_refusal(question), tool_calls=[])
 
     async def _run(
         self,

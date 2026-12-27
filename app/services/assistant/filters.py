@@ -1,6 +1,8 @@
-"""Recognises questions about a part of the day or about some days of the week."""
+"""Recognises and declines questions about parts of the day or days of the week."""
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 # Only whole periods are supported. The real model understood such questions and
 # still requested statistics for the whole period, so this does not depend on it.
@@ -11,42 +13,80 @@ _PART_OF_DAY = (
     # Clock times: 22:00, 8 am, 8 o'clock, с 8 до 10 часов.
     r"\d{1,2}:\d{2}\b",
     r"\d{1,2}\s*(?:am\b|pm\b|a\.m\.|p\.m\.|o['’]clock\b)",
-    r"\bс\s+\d{1,2}\s+до\s+\d{1,2}\s+час",
+    r"\b(?:с|между)\s+\d{1,2}\s+(?:до|и)\s+\d{1,2}\s+час",
+    r"\b(?:после|до)\s+\d{1,2}\s+час",
+    r"\btimes?\s+of\s+(?:the\s+)?day\b",
+    r"\bвр[ею]м\w*\s+(?:суток|дня)\b",
     r"\b(?:over|to|mid)?night(?:s|ly|time)?\b",
     r"\b(?:morning|evening|afternoon|bedtime|breakfast|lunch|dinner)s?\b",
-    r"\b(?:noon|dawn|dusk|sunrise|sunset|fasting|postprandial)\b",
-    r"\b(?:after|before)\s+(?:meals?|eating|sleep)\b",
+    r"\b(?:lunch|dinner|day)-?time\b",
+    r"\b(?:asleep|sleep|sleeping|before\s+bed)\b",
+    r"\b(?:noon|midday|dawn|dusk|sunrise|sunset|fasting|postprandial)\b",
+    r"\b(?:after|before)\s+(?:(?:a|the|my|each|every)\s+)?(?:meals?|eating)\b",
+    r"\bpost-?meal\b",
     r"\bноч",
     r"\bутр(?:о|а|у|е|ом|ам|ами|ах)\b",
     r"\bутренн",
     r"\bвечер",
-    # Not "с каждым днём", which is about whole days.
-    r"(?<!каждым )\bдн[её]м\b",
-    r"\bдневн(?:ое|ого)\s+врем",
+    # Not "с каждым днём" or "с предыдущим днём", which are about whole days.
+    r"(?<!каждым )(?<!предыдущим )(?<!прошлым )(?<!вчерашним )\bдн[её]м\b",
+    r"\bдневн\w+\s+(?:врем|час)",
     r"\bполовин\w+\s+дня\b",
-    r"\b(?:полноч|полуноч|полдень|полудн|завтрак|обед|ужин|натощак)",
-    r"\b(?:после|до)\s+(?:еды|при[её]ма\s+пищи)\b",
-    r"\bперед\s+(?:едой|сном)\b",
+    r"\b(?:полноч|полуноч|полдень|полудн|рассвет|закат)",
+    r"\b(?:завтрак|обед|ужин|натощак|голодный\s+желудок)",
+    r"\b(?:после|до)\s+(?:еды|сна|при[её]м(?:а|ов)\s+пищи)\b",
+    r"\b(?:перед\s+(?:едой|сном)|во\s+сне)\b",
+    r"\bсп(?:ал|ала|лю)\b",
 )
 _DAYS_OF_WEEK = (
-    r"\b(?:weekend|weekday|workday)s?\b",
+    r"\bdays?\s+of\s+the\s+week\b",
+    r"\b(?:день|дня|дню|дни|дням|днях)\s+недели\b",
+    r"\b(?:mon|tue|wed|thu|fri|sat|sun)\s+(?:and|to)\s+(?:mon|tue|wed|thu|fri|sat|sun)\b",
+    r"\b(?:пн|вт|ср|чт|пт|сб|вс)\s+и\s+(?:пн|вт|ср|чт|пт|сб|вс)\b",
+    r"\b(?:weekend|weekday|workday|working\s+day)s?\b",
     r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b",
     r"\b(?:выходн|будн|понедельник|вторник|четверг|пятниц|суббот|воскрес)",
-    r"\bрабочи[ехм]\w*\s+дн",
+    r"\b(?:не)?рабочи[ехм]\w*\s+дн",
     # Not "средняя" or "в среднем", which are about the mean.
     r"\bсред(?:а|у|ы|е|ой|ам|ами|ах)\b",
 )
 _UNSUPPORTED_FILTER = re.compile("|".join(_PART_OF_DAY + _DAYS_OF_WEEK), re.IGNORECASE)
-
-
+_GREETING = re.compile(
+    r"\bgood\s+(?:morning|afternoon|evening|night)\b"
+    r"|\bдобр(?:ое|ого)\s+утр[оа]\b|\bдобр(?:ый|ого)\s+вечера?\b"
+    r"|\b(?:доброй|спокойной)\s+ночи\b",
+    re.IGNORECASE,
+)
+_REFUSAL = re.compile(
+    r"не\s+поддерж|неподдерж|не\s+могу|невозможно"
+    r"|(?:\bnot|n['’]t)\s+(?:\w+\s+)?support|\bunsupported"
+    r"|\bcannot\b|\bcan['’]t\b|\bunable\b",
+    re.IGNORECASE,
+)
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
 
 
 def names_unsupported_filter(question: str) -> bool:
-    return _UNSUPPORTED_FILTER.search(question) is not None
+    return _UNSUPPORTED_FILTER.search(_GREETING.sub("", question)) is not None
 
 
-def decline_filter(question: str) -> str:
+def refuses_without_numbers(answer: str, statistics: Mapping[str, Any]) -> bool:
+    """Tell whether the answer is a refusal that uses nothing of these statistics.
+
+    They then cover something else than the question, such as the whole month
+    instead of its nights. An answer that is not a refusal keeps its statistics
+    even without their numbers, so that a wrong number can be noticed.
+    """
+    if not _REFUSAL.search(answer):
+        return False
+
+    named = {float(number.replace(",", ".")) for number in _NUMBER.findall(answer)}
+    fields = ("mean", "minimum", "maximum", "measurement_count")
+    return named.isdisjoint(statistics[name] for name in fields if name in statistics)
+
+
+def word_refusal(question: str) -> str:
     """Word the refusal without the model, in Russian or else in English.
 
     The real model often thought about this until the deadline. The doctor is

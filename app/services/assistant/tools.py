@@ -50,6 +50,7 @@ STATISTICS_TOOL = ToolDefinition(
 
 # It never runs: requesting it ends the work with tools. The real model tends to
 # request some tool even after it has decided to decline, so it needs one for that.
+# Nothing reads the argument: the call alone is enough.
 UNSUPPORTED_FILTER_TOOL = ToolDefinition(
     name="report_unsupported_filter",
     description=(

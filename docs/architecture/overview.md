@@ -149,7 +149,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 ### Request and Response
 
 - The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
-- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools or if an [unsupported filter](#unsupported-filters) was declined.
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools. Results of tools that ran are left out if an [unsupported filter](#unsupported-filters) was declined.
 - Each request is independent. Questions and answers are not stored.
 
 ### Structure
@@ -196,14 +196,15 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 
 #### Unsupported Filters
 
-Filters by time of day, such as "at night", or by day of the week are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are two levels:
+Filters by time of day, such as "at night", or by day of the week are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
-2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`.
+2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.
+3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number. A refusal is recognised by common Russian and English words.
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
-- Only the first level is a guarantee. If the model does not recognise an unlisted wording, it can still request the whole period.
-- The first level also declines questions in which such a word names a whole period, for example "since Monday".
+- Only the first level is a guarantee. If the model does not recognise an unlisted wording at all, it can still answer with values for the whole period.
+- The first level also declines questions in which such a word names a whole period, for example "since Monday", or is not about a period at all, for example "what is a normal fasting glucose?". Greetings such as "good evening" are ignored.
 
 #### Calendar Rules
 
@@ -228,7 +229,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 ### Limits
 
-- At most 4 model calls are made. Tools requested by the fourth are not run, and the question ends with `502`.
+- At most 4 model calls are made. Tools requested by the fourth are not run, and the question ends with `502`. A report of an [unsupported filter](#unsupported-filters) ends it with a refusal instead, in any call and whatever its arguments are.
 - At most 8 tools run per question.
 - The tools requested in one model call run all together or not at all. An unknown tool, invalid arguments in any request, or more requests than the remaining allowance reject all of them.
 - After a rejection the model receives an error for every request and can correct itself. Rejected requests use up a model call but no tool allowance, and do not appear in `tool_calls`.

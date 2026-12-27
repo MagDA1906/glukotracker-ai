@@ -1,6 +1,9 @@
 import pytest
 
-from app.services.assistant.filters import names_unsupported_filter
+from app.services.assistant.filters import (
+    names_unsupported_filter,
+    refuses_without_numbers,
+)
 
 
 @pytest.mark.parametrize(
@@ -29,6 +32,20 @@ from app.services.assistant.filters import names_unsupported_filter
         "Какая средняя глюкоза во второй половине дня?",
         "Какой минимум был в дневное время?",
         "Какой максимум был после приёма пищи?",
+        "At what time of day is my glucose highest?",
+        "Which day of the week is my worst?",
+        "What was my average during sleep?",
+        "What was my post-meal maximum in October?",
+        "What was my average before bed last week?",
+        "What was my average on Sat and Sun?",
+        "В какое время суток у меня самый высокий сахар?",
+        "Покажи среднюю глюкозу по дням недели.",
+        "Какой минимум был во сне?",
+        "Какая средняя глюкоза на голодный желудок?",
+        "Какой максимум был между 8 и 10 часами?",
+        "Какая средняя глюкоза после 18 часов?",
+        "Какая средняя глюкоза в сб и вс?",
+        "Good evening! What was my average at night?",
     ],
 )
 def test_filter_is_recognised(question: str):
@@ -52,6 +69,10 @@ def test_filter_is_recognised(question: str):
         "Какая средняя глюкоза за последние 7 дней?",
         "Какая средняя глюкоза была на прошлой календарной неделе?",
         "Какой максимум за вчерашний день?",
+        "Good morning! What was my average last month?",
+        "Добрый вечер! Какая средняя глюкоза за ноябрь?",
+        "Доброе утро, какой минимум был вчера?",
+        "Сравни вчерашний день с предыдущим днём.",
         "Растёт ли средняя глюкоза с каждым днём?",
         "Какая средняя глюкоза за первую половину ноября?",
         "Какая средняя глюкоза с начала месяца?",
@@ -61,3 +82,25 @@ def test_filter_is_recognised(question: str):
 )
 def test_whole_period_is_not_a_filter(question: str):
     assert not names_unsupported_filter(question)
+
+
+STATISTICS = {"mean": 7.4, "minimum": 4.0, "maximum": 11.8, "measurement_count": 672}
+
+
+@pytest.mark.parametrize(
+    ("answer", "refused"),
+    [
+        ("Фильтр по дням недели не поддерживается.", True),
+        ("This filter isn't supported, only whole periods are.", True),
+        ("I cannot filter by that. Your data starts on 20 September 2026.", True),
+        # The values belong to the answer, although a part of it is a refusal.
+        ("The mean was 7.4 mmol/L. Time in range is not supported.", False),
+        ("Минимум 4 ммоль/л. Время в диапазоне не поддерживается.", False),
+        ("Максимум 11,8 ммоль/л. Время в диапазоне не поддерживается.", False),
+        # A wrong value must stay next to the result that shows the right one.
+        ("The mean was 9.9 mmol/L.", False),
+        ("Glucose was higher in November than in October.", False),
+    ],
+)
+def test_refusal_without_the_numbers_of_a_result(answer: str, refused: bool):
+    assert refuses_without_numbers(answer, STATISTICS) is refused
