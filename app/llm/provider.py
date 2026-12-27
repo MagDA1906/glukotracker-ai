@@ -39,6 +39,8 @@ class ToolResultMessage:
 
 @dataclass(frozen=True)
 class TextAnswer:
+    """Also a message, when repeated back to the model."""
+
     text: str
 
 
@@ -52,7 +54,7 @@ class ToolRequests:
     thinking: str | None = field(default=None, repr=False)
 
 
-Message = SystemMessage | UserMessage | ToolRequests | ToolResultMessage
+Message = SystemMessage | UserMessage | TextAnswer | ToolRequests | ToolResultMessage
 LLMResult = TextAnswer | ToolRequests
 
 

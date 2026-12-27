@@ -153,6 +153,9 @@ def test_refusal_without_the_numbers_of_a_result(answer: str, refused: bool):
         ("Not supported. The period has 1,672 measurements.", True),
         ("Не поддерживается. Количество измерений: 672.", False),
         ("Не поддерживается. Измерений было 672.", False),
+        ("Percentages are not supported. The difference is 1.70 mmol/L.", False),
+        ("Не поддерживается. Есть данные о 672\u00a0измерениях.", False),
+        ("Не поддерживается. Количество измерений (672).", False),
     ],
 )
 def test_difference_belongs_to_the_statistics(answer: str, refused: bool):

@@ -22,12 +22,20 @@ from app.llm.provider import (
 from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
-from app.services.assistant.errors import ModelCallsUsedUpError
+from app.services.assistant.errors import ModelCallsUsedUpError, OwnNumbersError
 from app.services.assistant.filters import (
     names_unsupported_filter,
     word_refusal,
 )
-from app.services.assistant.instructions import build_instructions
+from app.services.assistant.instructions import (
+    build_correction,
+    build_instructions,
+)
+from app.services.assistant.numbers import (
+    find_own_numbers,
+    numbers_in_results,
+    numbers_in_text,
+)
 from app.services.assistant.periods import Interval
 from app.services.assistant.tools import (
     DATA_RANGE_TOOL,
@@ -135,11 +143,28 @@ class AssistantService:
         tool_calls: list[ToolCall] = []
         # Filled by the tools that run.
         earlier: list[PeriodStatistics] = []
+        corrected = False
 
         for call in range(1, MAX_MODEL_CALLS + 1):
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
 
             if isinstance(reply, TextAnswer):
+                own_numbers = find_own_numbers(
+                    reply.text,
+                    known=numbers_in_text(question)
+                    | numbers_in_results([data_range.measurement_count])
+                    | numbers_in_results(tool_call.result for tool_call in tool_calls),
+                )
+                if own_numbers:
+                    # Without the numbers: they are health data, even if wrong.
+                    logger.warning("Answer rejected: numbers=%d", len(own_numbers))
+                    if corrected or call == MAX_MODEL_CALLS:
+                        raise OwnNumbersError("numbers that no tool returned")
+
+                    corrected = True
+                    messages += [reply, UserMessage(build_correction(own_numbers))]
+                    continue
+
                 return AssistantAnswer(
                     answer=reply.text,
                     tool_calls=leave_out_refused(reply.text, tool_calls),

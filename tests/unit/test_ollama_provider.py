@@ -155,6 +155,24 @@ async def test_model_gets_its_thinking_back_with_its_tool_requests() -> None:
 
 
 @pytest.mark.anyio
+async def test_model_gets_its_answer_back_to_correct_it() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=body({"content": "Corrected"}))
+
+    await provider(handler).complete(
+        [*QUESTION, TextAnswer("Wrong"), UserMessage("Again, please.")], [TOOL]
+    )
+
+    assert sent[0]["messages"][-2:] == [
+        {"role": "assistant", "content": "Wrong"},
+        {"role": "user", "content": "Again, please."},
+    ]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("content", ["", "Let me check."])
 async def test_tool_requests_win_over_text(content: str):
     response = body({"content": content, "tool_calls": [CALL]})
