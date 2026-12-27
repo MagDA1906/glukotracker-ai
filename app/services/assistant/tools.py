@@ -40,12 +40,28 @@ STATISTICS_TOOL = ToolDefinition(
         " measurements in one period. Call it once for each period."
         " first_day and last_day in the result are the days of the period, both"
         " included."
+        " Never call it if the question is about only some of the time in a period:"
+        " values for the whole period would be misleading. Call"
+        " report_unsupported_filter instead."
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
     parameters=PERIOD_PARAMETERS,
 )
 
-TOOL_DEFINITIONS = (DATA_RANGE_TOOL, STATISTICS_TOOL)
+# It never runs: requesting it ends the work with tools. The real model tends to
+# request some tool even after it has decided to decline, so it needs one for that.
+UNSUPPORTED_FILTER_TOOL = ToolDefinition(
+    name="report_unsupported_filter",
+    description=(
+        "Call this, and no other tool, if the question is about only some of the time"
+        " in a period: a part of the day, clock times, some days of the week or the"
+        " time of an activity. Not for the last hours: get_statistics has last_hours."
+        " It takes no arguments."
+    ),
+    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+)
+
+TOOL_DEFINITIONS = (UNSUPPORTED_FILTER_TOOL, DATA_RANGE_TOOL, STATISTICS_TOOL)
 
 
 _PERIOD_ADAPTER: TypeAdapter[Period] = TypeAdapter(Period)
@@ -78,6 +94,11 @@ class RejectedRequestsError(Exception):
 
 class _RequestError(ValueError):
     """Explains to the model what is wrong with its request."""
+
+
+def reports_unsupported_filter(requests: Sequence[ToolRequest]) -> bool:
+    # Whatever the arguments are: a mistake in them does not make the filter work.
+    return any(request.name == UNSUPPORTED_FILTER_TOOL.name for request in requests)
 
 
 def validate_requests(
