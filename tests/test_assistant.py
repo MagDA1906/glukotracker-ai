@@ -982,6 +982,84 @@ async def test_model_is_told_twice_to_report_a_filter(
     assert "report_unsupported_filter" in statistics_tool.description
 
 
+OWN_NUMBER = "The mean is 7.3, its half is 3.7, and the spread is 7.6 mmol/L."
+
+
+@pytest.mark.anyio
+async def test_answer_with_a_number_of_the_model_is_written_again(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    corrected = "The mean is 7.3 mmol/L."
+    provider = use_provider(
+        ScriptedProvider(
+            statistics(ALL_DATA), TextAnswer(OWN_NUMBER), TextAnswer(corrected)
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert response.json()["answer"] == corrected
+    assert response.json()["tool_calls"][0]["result"]["mean"] == 7.3
+    messages, _ = provider.calls[2]
+    assert messages[-2] == TextAnswer(OWN_NUMBER)
+    correction = messages[-1]
+    assert isinstance(correction, UserMessage)
+    # Only the wrong numbers are named.
+    assert "these numbers: 3.7, 7.6." in correction.content
+    assert "in the language of the question" in correction.content
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "script",
+    [
+        [TextAnswer(OWN_NUMBER)] * 2,
+        # Tools can run again after the correction, but there is only one.
+        [TextAnswer(OWN_NUMBER), DATA_RANGE, TextAnswer(OWN_NUMBER)],
+        # The fourth call is the last one, so nothing can be corrected.
+        [DATA_RANGE] * 3 + [TextAnswer(OWN_NUMBER)],
+    ],
+    ids=["twice", "with a tool in between", "in the last model call"],
+)
+async def test_answer_with_numbers_of_the_model_is_never_returned(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    logged: Callable[[], str],
+    script: list[TextAnswer | ToolRequests],
+):
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    provider = use_provider(ScriptedProvider(*script, TextAnswer("Late")))
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "Language model gave no usable answer"}
+    assert len(provider.calls) == len(script)
+    text = logged()
+    # No statistics ran, so the mean is not known either.
+    assert "Answer rejected: numbers=3" in text
+    assert "Question failed: stage=numbers error=OwnNumbersError" in text
+    # They are health data, even if they are wrong.
+    assert "7.6" not in text
+
+
+@pytest.mark.anyio
+async def test_answer_may_repeat_numbers_the_model_was_given(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    # The limit is from the question and the count from the instructions.
+    answer = "There are 4 measurements. I cannot tell how many were above 9.5 mmol/L."
+    provider = use_provider(ScriptedProvider(TextAnswer(answer)))
+
+    response = await ask(client, dataset_id, question="How often was I above 9.5?")
+
+    assert response.json() == {"answer": answer, "tool_calls": []}
+    assert len(provider.calls) == 1
+
+
 @pytest.mark.anyio
 async def test_year_that_was_not_named_is_not_in_the_arguments(
     client: AsyncClient, use_provider: UseProvider

@@ -6,3 +6,10 @@ class ModelCallsUsedUpError(LLMError):
 
     message = "Language model gave no usable answer"
     stage = "limits"
+
+
+class OwnNumbersError(LLMError):
+    """The answer has numbers that the backend did not give to the model."""
+
+    message = "Language model gave no usable answer"
+    stage = "numbers"

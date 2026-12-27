@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -56,4 +57,15 @@ def build_instructions(
         f"Current time: {now.astimezone(timezone).isoformat(timespec='seconds')}\n"
         f"Time zone: {timezone.key}\n"
         f"Data range: {context}"
+    )
+
+
+def build_correction(own_numbers: Sequence[str]) -> str:
+    """Ask for the answer again, because it has numbers that no tool returned."""
+    return (
+        f"No tool returned these numbers: {', '.join(own_numbers)}. Write the whole"
+        " answer to the question again, in the language of the question, with numbers"
+        " only as the tools returned them. Differences between periods are in"
+        " compared_with. If the question asks for a value that no"
+        " result has, say that it is not supported. Do not mention this correction."
     )

@@ -4,6 +4,8 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from app.services.assistant.numbers import find_values, to_float
+
 # Only whole periods are supported. The real model understood such questions and
 # still requested statistics for the whole period, so this does not depend on it.
 # The list is not complete: other wordings and languages are left to the model.
@@ -80,16 +82,6 @@ _REFUSAL = re.compile(
     r"|(?:\bnot|n['’]t)\s+(?:available|possible)\b",
     re.IGNORECASE,
 )
-# Numbers that could be a day or a year do not count, such as 1 October or 01.10: a
-# whole number needs its unit, and values have one decimal.
-_GLUCOSE = re.compile(
-    r"(?<![\d.,])(?:\d+[.,]\d(?![.,]?\d)|\d+(?=[\s*]*(?:mmol|ммоль)))", re.IGNORECASE
-)
-_COUNT = re.compile(
-    r"(?<![\d.,])(\d+)[\s*]*(?:glucose\s+)?(?:измерен|measurement)"
-    r"|(?:измерени[йея]|measurements?)[\s*:(—–-]*(?:(?:было|is|was)\s+)?(\d+)\b",
-    re.IGNORECASE,
-)
 _CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
 
 
@@ -113,17 +105,12 @@ def refuses_without_numbers(
     if "insufficient_data" in statistics or not _REFUSAL.search(answer):
         return False
 
-    counts = {number for match in _COUNT.findall(answer) for number in match}
-    if str(statistics["measurement_count"]) in counts:
-        return False
-
-    named = {float(value.replace(",", ".")) for value in _GLUCOSE.findall(answer)}
     fields = ("mean", "minimum", "maximum")
-    known = {statistics[name] for name in fields}
+    known = {statistics[name] for name in (*fields, "measurement_count")}
     known.update(
         comparison[name]["difference"] for comparison in comparisons for name in fields
     )
-    return named.isdisjoint(known)
+    return known.isdisjoint(to_float(value) for value in find_values(answer))
 
 
 def word_refusal(question: str) -> str:

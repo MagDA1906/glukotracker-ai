@@ -151,6 +151,8 @@ def _to_ollama_message(message: Message) -> dict[str, Any]:
             return {"role": "system", "content": content}
         case UserMessage(content):
             return {"role": "user", "content": content}
+        case TextAnswer(text):
+            return {"role": "assistant", "content": text}
         case ToolRequests(requests, thinking):
             return {
                 "role": "assistant",

@@ -210,7 +210,7 @@ The model must not calculate, but with only two values it often subtracted them 
 - The difference is calculated from the exact values and rounded once. It can therefore differ by 0.1 from the difference between the rounded values: 6.54 and 8.25 are shown as 6.5 and 8.3, and the difference is 1.7.
 - The field is absent if there is nothing to compare with. A period with too few measurements is never compared, because the difference would reveal the withheld values.
 - As in the result itself, the model does not see `start` and `end`. The exception is periods with the same days as another one in the result, such as the last 3 and the last 12 hours: nothing else tells them apart.
-- Percentages, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`.
+- Percentages, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`. Neither is a guarantee, so the backend also [checks the answer](#numbers-in-an-answer).
 
 ### Periods
 
@@ -244,7 +244,7 @@ Questions can only be about the periods above. Filters by time of day, such as "
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.
-3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number, including the differences, and the comparisons with it. A whole number counts only with its unit or as a number of measurements, because it could be a day. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
+3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number, including the differences, and the comparisons with it. Numbers are found in the same way as for the [check of an answer](#numbers-in-an-answer), so a day does not count. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
 - Only the first level is a guarantee. If the model does not recognise an unlisted wording at all, it can still answer with values for the whole period.
@@ -260,12 +260,23 @@ All periods except `all_data` and those counted back from now (`last_hours`, `la
 - `dates` whose end is before its start ends in the next year.
 - A date that does not exist and a period entirely in the future are argument errors and are never moved. For 29 February without a year the year is chosen first; if it has no such day, that is an error. The model is told to explain this, so the response is a `200`.
 
+### Numbers in an Answer
+
+The backend checks the text before it returns it (`app/services/assistant/numbers.py`), because instructions alone did not stop the model from calculating. In trials with 195 questions, 0 to 5 answers had a number of its own, depending on the wording of the instructions.
+
+- Every glucose value, percentage and number of measurements must be in a tool result of this question, in the question itself, or be the number of measurements in the Data Range. So must any other number with decimals.
+- If one is not, the model gets its answer back with these numbers and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
+- If the second answer has such a number too, or no call is left, the question ends with `502`.
+- Dates, times, lengths of periods and other whole numbers without a unit are not checked, except as a difference ("the difference is 2"). A number such as 05.12 without a unit counts as a day.
+- The text is searched for common Russian and English wordings, so an unusual one can be missed. So is a calculated number that equals a given one or is written in words, such as "twice as high". A given number next to the wrong statistic or period is not noticed either.
+
 ### Request Flow
 
 1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
 2. A question that names an [unsupported filter](#unsupported-filters) is declined here.
 3. The model receives the messages. It either answers or requests tools.
 4. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 3 repeats.
+5. An answer is returned after the [check of its numbers](#numbers-in-an-answer). If it fails, step 3 repeats, but only once.
 
 Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
@@ -278,22 +289,22 @@ Each database read is its own short transaction, so no connection is held while 
 - The tools requested in one model call run all together or not at all. An unknown tool, invalid arguments in any request, or more requests than the remaining allowance reject all of them.
 - After a rejection the model receives an error for every request and can correct itself. Rejected requests use up a model call but no tool allowance, and do not appear in `tool_calls`.
 - `ASSISTANT_DEADLINE_SECONDS` (120 by default) limits the whole question: the first read of the Data Range, waiting in Ollama's queue, all model calls and all tools. AssistantService enforces it by cancelling whatever is running, so providers need no limit of their own.
-- Nothing is retried automatically.
+- No failed call is retried automatically.
 
 ### Privacy Boundary
 
-- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking.
+- The model receives the question, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking and an answer that it has to correct.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
 - Nothing of this is logged, see [Logging](#logging). Validation errors do not repeat the question, and errors do not include provider details.
-- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing: numbers in an answer are not checked at run time.
+- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing. Only the numbers in an answer are [checked](#numbers-in-an-answer).
 
 ### Errors
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, or the model calls are used up without an answer.
+- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, the model calls are used up without an answer, or an answer has [numbers of the model's own](#numbers-in-an-answer) and was already corrected once or has no call left for that.
 - `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
 
@@ -309,10 +320,11 @@ The settings are described in the [README](../../README.md#assistant). They are 
 | `Tool finished` | tool name, duration |
 | `Tool requests rejected` | number of rejected requests |
 | `Unsupported filter declined` | nothing else |
+| `Answer rejected` | how many numbers no tool returned |
 | `Question answered` | duration |
 | `Question failed` | stage, error type, reason, duration |
 
-- The stage is `connection`, `timeout`, `response parsing` or `limits` (the model calls are used up). The reason is an error class, an HTTP status or a fixed text.
+- The stage is `connection`, `timeout`, `response parsing`, `limits` (the model calls are used up) or `numbers` (the answer has numbers of the model's own). The reason is an error class, an HTTP status or a fixed text.
 - Questions, answers, thinking, tool arguments, tool results and provider bodies are never logged. Names of unknown tools are not logged either, because the model could have put anything there.
 - Errors of the HTTP client can quote the response. Only their type is kept, and debug messages of `httpcore` are switched off.
 - `app/api/logs.py` sends messages of the application to standard error from level `INFO`, unless whoever starts the API has configured logging.
