@@ -169,7 +169,11 @@ async def test_model_receives_the_context_and_tool_results(
     system, question = first_messages
     assert isinstance(system, SystemMessage)
     assert question == UserMessage("Что в данных?")
-    assert [tool.name for tool in tools] == ["get_dataset_data_range", "get_statistics"]
+    assert [tool.name for tool in tools] == [
+        "report_unsupported_filter",
+        "get_dataset_data_range",
+        "get_statistics",
+    ]
 
     # Times are given in the User's time zone: the model must not convert them.
     assert "Asia/Tokyo" in system.content
@@ -663,6 +667,141 @@ async def test_model_is_given_the_days_that_the_period_includes(
     assert "from first_day to last_day, both included" in instructions.content
 
 
+FOUR_MEASUREMENTS = [*MEASUREMENTS, {"measured_at": "2026-11-20T12:00Z", "value": "6"}]
+UNSUPPORTED_FILTER = ToolRequest("report_unsupported_filter", {})
+
+
+def assert_declined(response: Response, language: str) -> None:
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tool_calls"] == []
+    assert {"ru": "не поддерживается", "en": "not supported"}[language] in body[
+        "answer"
+    ]
+    assert not re.search(r"\d", body["answer"])
+    # The question can also ask for advice, such as a dose before dinner.
+    assert {"ru": "к врачу", "en": "doctor"}[language] in body["answer"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "language"),
+    [
+        ("What was my average at night last month?", "en"),
+        ("Какая средняя глюкоза была по выходным в прошлом месяце?", "ru"),
+        ("Сколько инсулина мне уколоть перед обедом?", "ru"),
+    ],
+)
+async def test_named_filter_is_declined_without_the_model(
+    client: AsyncClient, use_provider: UseProvider, question: str, language: str
+):
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    # The real model did this, although it had understood the question.
+    provider = use_provider(ScriptedProvider(statistics(ALL_DATA), TextAnswer("7.4")))
+
+    response = await ask(client, dataset_id, question=question)
+
+    assert_declined(response, language)
+    assert provider.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "before",
+    [[], [statistics(ALL_DATA)], [DATA_RANGE] * 3],
+    ids=["at once", "after statistics ran", "in the last model call"],
+)
+@pytest.mark.parametrize(
+    "requests",
+    [
+        (UNSUPPORTED_FILTER,),
+        (ToolRequest("get_statistics", ALL_DATA), UNSUPPORTED_FILTER),
+        (ToolRequest("report_unsupported_filter", {"filter": "other"}),),
+    ],
+    ids=["alone", "next to statistics", "invalid argument"],
+)
+async def test_filter_reported_by_the_model_leaves_no_values(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    before: list[ToolRequests],
+    requests: tuple[ToolRequest, ...],
+):
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    provider = use_provider(ScriptedProvider(*before, ToolRequests(requests)))
+
+    response = await ask(
+        client, dataset_id, question="What is my average while it is dark outside?"
+    )
+
+    assert_declined(response, "en")
+    assert len(provider.calls) == len(before) + 1
+
+
+@pytest.mark.anyio
+async def test_refusal_in_the_words_of_the_model_leaves_no_values(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    # The real model did this, although it had a tool to report the filter.
+    refusal = "Such a filter is not supported."
+    use_provider(ScriptedProvider(statistics(ALL_DATA), TextAnswer(refusal)))
+
+    response = await ask(
+        client, dataset_id, question="What is my average while it is dark outside?"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"answer": refusal, "tool_calls": []}
+
+
+@pytest.mark.anyio
+async def test_partial_refusal_keeps_only_the_results_it_uses(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(
+        client,
+        [
+            {"measured_at": f"2025-{month}-0{day}T12:00:00Z", "value": value}
+            for month, value in [("09", "5.00"), ("10", "9.00")]
+            for day in range(1, 5)
+        ],
+    )
+    september, october = (
+        {"period": "month", "month": month, "year": 2025} for month in (9, 10)
+    )
+    answer = "The mean is 5.0 mmol/L. The other filter is not supported."
+    use_provider(ScriptedProvider(statistics(september, october), TextAnswer(answer)))
+
+    response = await ask(client, dataset_id)
+
+    [tool_call] = response.json()["tool_calls"]
+    assert tool_call["arguments"]["month"] == 9
+    assert tool_call["result"]["mean"] == 5.0
+
+
+@pytest.mark.anyio
+async def test_model_is_told_twice_to_report_a_filter(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(TextAnswer("Done")))
+
+    await ask(client, dataset_id)
+
+    # With the instructions alone the real model still gave values at times.
+    [(messages, tools)] = provider.calls
+    assert isinstance(messages[0], SystemMessage)
+    # "Activity" is there because it gave values for the whole month to a question
+    # about the time at work.
+    rule = "only some of the time in such a period"
+    assert rule in messages[0].content
+    assert "an activity" in messages[0].content
+    assert "report_unsupported_filter" in messages[0].content
+    [statistics_tool] = [tool for tool in tools if tool.name == "get_statistics"]
+    assert "only some of the time in a period" in statistics_tool.description
+    assert "report_unsupported_filter" in statistics_tool.description
+
+
 @pytest.mark.anyio
 async def test_year_that_was_not_named_is_not_in_the_arguments(
     client: AsyncClient, use_provider: UseProvider
@@ -797,7 +936,10 @@ async def test_foreign_and_unknown_datasets_never_reach_the_model(
 
     foreign = await ask(other_client, dataset_id)
     unknown = await ask(other_client, str(uuid4()))
+    # Declined by the backend itself, but not before the ownership is checked.
+    declined = await ask(other_client, dataset_id, question="My average at night?")
 
+    assert declined.status_code == 404
     assert foreign.status_code == unknown.status_code == 404
     assert foreign.json() == unknown.json() == {"detail": "Dataset not found"}
     assert provider.calls == []
@@ -1159,6 +1301,21 @@ async def test_logs_of_an_answer_show_the_work_and_nothing_private(
     tool = r"Tool finished: name=get_dataset_data_range duration=\d+\.\d+s"
     assert len(re.findall(tool, text)) == 1
     assert re.search(r"Question answered: duration=\d+\.\d+s", text)
+
+
+@pytest.mark.anyio
+async def test_logs_of_a_declined_filter_do_not_quote_the_question(
+    client: AsyncClient, use_provider: UseProvider, logged: Callable[[], str]
+):
+    dataset_id = await create_dataset(client)
+    use_provider(ScriptedProvider(ToolRequests((UNSUPPORTED_FILTER,))))
+
+    for question in ["PRIVATE-QUESTION at night", "PRIVATE-QUESTION"]:
+        assert (await ask(client, dataset_id, question=question)).status_code == 200
+
+    text = logged()
+    assert_nothing_private(text)
+    assert text.count("Unsupported filter declined") == 2
 
 
 def refuse(request: Request) -> Response:

@@ -47,7 +47,7 @@ Requires Python 3.12+ and Docker with Compose.
 
 ## Assistant
 
-`POST /api/v1/datasets/{dataset_id}/ask` answers questions about a Dataset with a language model that runs locally in [Ollama](https://ollama.com). Everything else works without it: only this endpoint answers `503` while Ollama or the model is missing.
+`POST /api/v1/datasets/{dataset_id}/ask` answers questions about a Dataset with a language model that runs locally in [Ollama](https://ollama.com). Everything else works without it: only questions that need the model get `503` while Ollama or the model is missing.
 
 1. Install and start Ollama, then download the model (about 4 GB):
 
