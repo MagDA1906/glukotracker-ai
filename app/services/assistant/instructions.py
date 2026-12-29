@@ -5,8 +5,19 @@ from zoneinfo import ZoneInfo
 
 from app.services.analytics.data_range import DataRange
 from app.services.assistant.questions import QuestionScope
-from app.services.assistant.tools import describe_data_range
-from app.services.assistant.values import QuestionValues
+from app.services.assistant.tools import (
+    STATISTICS_TOOL,
+    TIME_IN_RANGE_TOOL,
+    describe_data_range,
+)
+from app.services.assistant.values import (
+    QuestionValues,
+    RangePart,
+    RangeUnit,
+    Statistic,
+)
+
+_SUMMARY_UNIT = RangeUnit.PERCENTAGE
 
 # Instructions to a model, not a guarantee: the backend must not rely on them.
 INSTRUCTIONS = """\
@@ -87,7 +98,16 @@ def build_instructions(
 def _describe_values(asked: QuestionValues) -> str:
     """Tell the summary, but leave the choice to the model if the question names it."""
     if asked.general:
-        return f"it names no value. Request exactly this summary: {asked.values}."
+        statistics = [value for value in Statistic if value in asked.values.statistics]
+        time_in_range = asked.values.time_in_range
+        # As requests: from a list of values the model mixed up the two tools.
+        parts = [part for part in RangePart if (part, _SUMMARY_UNIT) in time_in_range]
+        return (
+            "it names no value. Request exactly this summary, both in one step:"
+            f" {STATISTICS_TOOL.name} with values {', '.join(statistics)};"
+            f" {TIME_IN_RANGE_TOOL.name} with parts {', '.join(parts)} and units"
+            f" {_SUMMARY_UNIT}."
+        )
     if asked.without_unit:
         return (
             "it names what it asks for, but no unit for the time: use percentage alone."
