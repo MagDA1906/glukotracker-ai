@@ -22,6 +22,7 @@ from app.llm.provider import (
 from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
+from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
 from app.services.assistant.errors import ModelCallsUsedUpError, OwnNumbersError
 from app.services.assistant.filters import (
     names_unsupported_filter,
@@ -40,17 +41,22 @@ from app.services.assistant.periods import Interval
 from app.services.assistant.tools import (
     DATA_RANGE_TOOL,
     STATISTICS_TOOL,
+    TIME_IN_RANGE_TOOL,
     TOOL_DEFINITIONS,
     DataRangeRequest,
+    PeriodRequest,
     PeriodStatistics,
+    PeriodTimeInRange,
     RejectedRequestsError,
     StatisticsRequest,
+    TimeInRangeRequest,
     ToolCall,
     ValidRequest,
+    describe_arguments,
     describe_data_range,
     describe_for_model,
-    describe_period,
     describe_statistics,
+    describe_time_in_range,
     leave_out_refused,
     reports_unsupported_filter,
     validate_requests,
@@ -218,7 +224,7 @@ class AssistantService:
                         json.dumps(
                             describe_for_model(
                                 tool_call.result,
-                                unfinished=isinstance(request, StatisticsRequest)
+                                unfinished=isinstance(request, PeriodRequest)
                                 and request.unfinished,
                             )
                         ),
@@ -255,7 +261,7 @@ class AssistantService:
                     arguments={},
                     result=describe_data_range(data_range, timezone),
                 )
-            case StatisticsRequest(period, interval):
+            case StatisticsRequest(interval=interval):
                 statistics = await self._get_statistics(
                     interval, dataset_id=dataset_id, user_id=user_id
                 )
@@ -264,8 +270,24 @@ class AssistantService:
                 earlier.append(current)
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
-                    arguments=describe_period(period, interval, timezone),
+                    arguments=describe_arguments(request, timezone),
                     result=result,
+                )
+            case TimeInRangeRequest(interval=interval, target_range=target_range):
+                time_in_range = PeriodTimeInRange(
+                    interval,
+                    target_range,
+                    await self._get_time_in_range(
+                        interval,
+                        target_range,
+                        dataset_id=dataset_id,
+                        user_id=user_id,
+                    ),
+                )
+                return ToolCall(
+                    name=TIME_IN_RANGE_TOOL.name,
+                    arguments=describe_arguments(request, timezone),
+                    result=describe_time_in_range(time_in_range, timezone),
                 )
 
     async def _get_statistics(
@@ -280,6 +302,28 @@ class AssistantService:
                 user_id=user_id,
                 start=interval.start,
                 end=interval.end,
+            )
+
+    async def _get_time_in_range(
+        self,
+        interval: Interval | None,
+        target_range: TargetRange,
+        *,
+        dataset_id: UUID,
+        user_id: UUID,
+    ) -> TimeInRangeStatistics | None:
+        """Return None if the period has no duration, such as today at 00:00."""
+        if interval is None or interval.start >= interval.end:
+            return None
+
+        async with self.session.begin():
+            return await self.analytics.get_time_in_range(
+                dataset_id=dataset_id,
+                user_id=user_id,
+                start=interval.start,
+                end=interval.end,
+                lower_bound=target_range.lower_bound,
+                upper_bound=target_range.upper_bound,
             )
 
     async def _get_data_range(self, *, dataset_id: UUID, user_id: UUID) -> DataRange:

@@ -202,6 +202,13 @@ async def test_get_time_in_range(client):
 
     result = response.json()
 
+    assert result.keys() == {
+        "in_range_duration",
+        "below_range_duration",
+        "above_range_duration",
+        "valid_duration",
+        "tir_percentage",
+    }
     assert result["in_range_duration"] == "PT15M"
     assert result["below_range_duration"] == "PT0S"
     assert result["above_range_duration"] == "PT0S"

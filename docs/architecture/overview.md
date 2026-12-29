@@ -63,6 +63,8 @@ The Time in Range calculation:
 
 The default `max_gap` is 15 minutes.
 
+For the [assistant](#time-in-range-and-coverage), AnalyticsService also gives the percentages below and above the **Target Range**, the **Coverage** and the number of measurements inside the period. The time-in-range endpoint does not return them.
+
 ## 5. Bulk Ingestion
 
 `POST /api/v1/datasets/{dataset_id}/measurements/bulk` adds several glucose measurements to one Dataset as a single all-or-nothing operation.
@@ -164,12 +166,48 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
 | `get_statistics` | a [period](#periods) | `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count`, and `compared_with` if other periods were requested before |
+| `get_time_in_range` | a [period](#periods), optional `lower_bound` and `upper_bound` | Percentages and durations in, below and above the **Target Range**, see [Time in Range and Coverage](#time-in-range-and-coverage) |
 | `report_unsupported_filter` | none | never runs, see [Unsupported Filters](#unsupported-filters) |
 
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
-- With fewer than 4 measurements in the period, the result of `get_statistics` is only `start`, `end`, `first_day`, `last_day`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
+- With fewer than 4 measurements in the period, the result of `get_statistics` and `get_time_in_range` is only `start`, `end`, `first_day`, `last_day`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
 - To compare periods, the model requests the tool for each of them. The backend calculates the differences, see [Comparisons](#comparisons).
+
+#### Time in Range and Coverage
+
+The result of `get_time_in_range` for an hour of which 40 minutes are covered:
+
+```json
+{
+  "start": "2026-12-15T10:00:00+00:00",
+  "end": "2026-12-15T11:00:00+00:00",
+  "first_day": "2026-12-15",
+  "last_day": "2026-12-15",
+  "timezone": "UTC",
+  "lower_bound": 3.9,
+  "upper_bound": 10.0,
+  "in_range_percentage": 50.0,
+  "below_range_percentage": 12.5,
+  "above_range_percentage": 37.5,
+  "in_range_duration": "20 min",
+  "below_range_duration": "5 min",
+  "above_range_duration": "15 min",
+  "coverage_percentage": 66.7,
+  "covered_duration": "40 min",
+  "measurement_count": 4,
+  "low_coverage": true
+}
+```
+
+- The calculation is the one of the [analytics module](#time-in-range): no interpolation, and a value holds until the next measurement, for at most 15 minutes. The rest of a longer gap is not covered.
+- The limits are 3.9 and 10.0 mmol/L, each one separately, unless the model passes others. It is told to do so only if the question names them. Limits that are not positive numbers, or a lower one that is not below the upper one, are an argument error. The applied limits are also in `arguments`. Values are compared with them exactly, and those equal to a limit are in range.
+- The three percentages are shares of the covered time. **Coverage** (`coverage_percentage`) is the covered time divided by the length of the period, up to now if it has not finished. `low_coverage` is true if it is below 70% before rounding. The model is then told in the `note` to say that the data covers only part of the period.
+- Percentages are calculated from exact durations and rounded to one decimal, so the three can add up to 99.9 or 100.1.
+- Durations are text in hours and minutes without zero parts, never in days, however long they are: `51 h`, `518 h 5 min`, `0 min`. So the model has nothing to convert. Each is rounded to whole minutes on its own, half a minute up, so the first three can differ from `covered_duration` by a minute.
+- Durations count only covered time and are never scaled up to the whole period. The model is therefore told to give `covered_duration` with any of the others. They are real elapsed time: a completely covered day on which clocks change has `23 h` or `25 h`.
+- The last measurement before the period can hold into it for up to 15 minutes. It does not count towards the 4 that are needed. A period without any duration, such as `today` at 00:00, is insufficient data.
+- There is no field for the time outside the **Target Range**. Asked about it, the model is instructed to give below and above separately.
 
 #### Comparisons
 
@@ -210,7 +248,7 @@ The model must not calculate, but with only two values it often subtracted them 
 - The difference is calculated from the exact values and rounded once. It can therefore differ by 0.1 from the difference between the rounded values: 6.54 and 8.25 are shown as 6.5 and 8.3, and the difference is 1.7.
 - The field is absent if there is nothing to compare with. A period with too few measurements is never compared, because the difference would reveal the withheld values.
 - As in the result itself, the model does not see `start` and `end`. The exception is periods with the same days as another one in the result, such as the last 3 and the last 12 hours: nothing else tells them apart.
-- Percentages, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`. Neither is a guarantee, so the backend also [checks the answer](#numbers-in-an-answer).
+- Relative differences in percent, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`. Neither is a guarantee, so the backend also [checks the answer](#numbers-in-an-answer).
 
 ### Periods
 
@@ -243,7 +281,7 @@ The arguments name a period, and the backend (`app/services/assistant/periods.py
 Questions can only be about the periods above. Filters by time of day, such as "at night", by day of the week or by activity, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
-2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the description of `get_statistics` both say it.
+2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the descriptions of the tools for a period both say it.
 3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number, including the differences, and the comparisons with it. Numbers are found in the same way as for the [check of an answer](#numbers-in-an-answer), so a day does not count. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.

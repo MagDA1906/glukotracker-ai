@@ -3,8 +3,8 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta, tzinfo
-from typing import Any, Self
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,7 +24,6 @@ from app.llm.provider import (
     LLMResponseError,
     LLMTimeoutError,
     LLMUnavailableError,
-    Message,
     SystemMessage,
     TextAnswer,
     ToolRequest,
@@ -36,41 +35,23 @@ from app.services.assistant.tools import (
     UNFINISHED_NOTE,
     VALUES_NOTE,
 )
-from tests.llm import ScriptedProvider, UseDeadline, UseProvider
+from tests.assistant import (
+    DATASETS,
+    ask,
+    create_dataset,
+    errors_given,
+    measured,
+    without_bounds,
+)
+from tests.llm import ScriptedProvider, UseDeadline, UseNow, UseProvider
 from tests.users import api_client, insert_user
 
-DATASETS = "/api/v1/datasets"
 DATA_RANGE = ToolRequests((ToolRequest("get_dataset_data_range", {}),))
 MEASUREMENTS = [
     {"measured_at": "2026-11-03T08:00:00Z", "value": "7.31"},
     {"measured_at": "2026-11-01T06:30:00Z", "value": "4.17"},
     {"measured_at": "2026-12-05T21:15:00Z", "value": "11.83"},
 ]
-
-
-async def create_dataset(
-    client: AsyncClient,
-    measurements: list[dict[str, str]] | None = None,
-    name: str = "Mine",
-) -> str:
-    created = await client.post(DATASETS, json={"name": name})
-    dataset_id = created.json()["id"]
-    if measurements:
-        stored = await client.post(
-            f"{DATASETS}/{dataset_id}/measurements/bulk",
-            json={"measurements": measurements},
-        )
-        assert stored.status_code == 201
-    return dataset_id
-
-
-async def ask(client: AsyncClient, dataset_id: str, **body: Any) -> Response:
-    # Escaped by json.dumps, so that an unpaired surrogate can be sent.
-    return await client.post(
-        f"{DATASETS}/{dataset_id}/ask",
-        content=json.dumps({"question": "What period does my data cover?"} | body),
-        headers={"Content-Type": "application/json"},
-    )
 
 
 def ollama(handler: Callable[[Request], Any]) -> OllamaProvider:
@@ -177,6 +158,7 @@ async def test_model_receives_the_context_and_tool_results(
         "report_unsupported_filter",
         "get_dataset_data_range",
         "get_statistics",
+        "get_time_in_range",
     ]
 
     # Times are given in the User's time zone: the model must not convert them.
@@ -216,18 +198,6 @@ def values(tool_call: dict[str, Any]) -> dict[str, Any]:
     period = {"start", "end", "first_day", "last_day", "timezone"}
     assert tool_call["result"].keys() >= period
     return {k: v for k, v in tool_call["result"].items() if k not in period}
-
-
-def without_bounds(result: dict[str, Any]) -> dict[str, Any]:
-    """What the model sees of the result that the client gets."""
-    return {k: v for k, v in result.items() if k not in {"start", "end"}}
-
-
-def measured(*measurements: tuple[datetime, str]) -> list[dict[str, str]]:
-    return [
-        {"measured_at": measured_at.isoformat(), "value": value}
-        for measured_at, value in measurements
-    ]
 
 
 @pytest.mark.anyio
@@ -790,7 +760,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
 async def test_model_is_given_the_days_that_the_period_includes(
     client: AsyncClient,
     use_provider: UseProvider,
-    monkeypatch: pytest.MonkeyPatch,
+    use_now: UseNow,
     now: str,
     timezone: str,
     period: dict[str, Any],
@@ -798,12 +768,7 @@ async def test_model_is_given_the_days_that_the_period_includes(
     end: str,
     last_day: str,
 ):
-    class FixedDatetime(datetime):
-        @classmethod
-        def now(cls, tz: tzinfo | None = None) -> Self:
-            return cls.fromisoformat(now).astimezone(tz)
-
-    monkeypatch.setattr("app.services.assistant.service.datetime", FixedDatetime)
+    use_now(now)
     dataset_id = await create_dataset(client)
     provider = use_provider(ScriptedProvider(statistics(period), TextAnswer("Done")))
 
@@ -1253,20 +1218,6 @@ async def test_there_is_no_fifth_model_call(
     assert response.status_code == 502
     assert response.json() == {"detail": "Language model gave no usable answer"}
     assert len(provider.calls) == 4
-
-
-def errors_given(messages: list[Message]) -> list[str]:
-    """The errors at the end of the exchange, one per rejected request."""
-    requests = [type(message) for message in messages].index(ToolRequests)
-    results = messages[requests + 1 :]
-    assert all(isinstance(result, ToolResultMessage) for result in results)
-    contents = [
-        json.loads(result.content)
-        for result in results
-        if isinstance(result, ToolResultMessage)
-    ]
-    assert all(content.keys() == {"error"} for content in contents)
-    return [content["error"] for content in contents]
 
 
 @pytest.mark.anyio

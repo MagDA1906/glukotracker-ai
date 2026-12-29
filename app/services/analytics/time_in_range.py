@@ -7,12 +7,48 @@ DEFAULT_MAX_GAP = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
+class TargetRange:
+    """The glucose limits in mmol/L. Values equal to a limit are within it."""
+
+    lower_bound: Decimal = Decimal("3.9")
+    upper_bound: Decimal = Decimal("10.0")
+
+
+@dataclass(frozen=True)
 class TimeInRangeStatistics:
     in_range_duration: timedelta
     below_range_duration: timedelta
     above_range_duration: timedelta
     valid_duration: timedelta
+    # For the endpoint, whose response must not change. in_range_percentage is exact.
     tir_percentage: Decimal | None
+    period_duration: timedelta
+    # Without the last one before the period, although it can hold into it.
+    measurement_count: int
+
+    @property
+    def in_range_percentage(self) -> Decimal | None:
+        return _percentage(self.in_range_duration, self.valid_duration)
+
+    @property
+    def below_range_percentage(self) -> Decimal | None:
+        return _percentage(self.below_range_duration, self.valid_duration)
+
+    @property
+    def above_range_percentage(self) -> Decimal | None:
+        return _percentage(self.above_range_duration, self.valid_duration)
+
+    @property
+    def coverage_percentage(self) -> Decimal | None:
+        return _percentage(self.valid_duration, self.period_duration)
+
+
+def _percentage(part: timedelta, whole: timedelta) -> Decimal | None:
+    """Calculate from whole microseconds, because seconds as a float are not exact."""
+    if not whole:
+        return None
+
+    return Decimal(part // timedelta.resolution * 100) / (whole // timedelta.resolution)
 
 
 def validate_time_in_range_parameters(
@@ -100,4 +136,8 @@ def calculate_time_in_range(
         above_range_duration=above_range_duration,
         valid_duration=valid_duration,
         tir_percentage=tir_percentage,
+        period_duration=end - start,
+        measurement_count=sum(
+            start <= measured_at < end for measured_at, _ in measurements
+        ),
     )
