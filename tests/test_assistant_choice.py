@@ -123,7 +123,10 @@ async def test_values_of_the_question_are_chosen_by_the_model(
             "Какой средний сахар и время выше 8",
             "в ноябре 2025",
             statistics("mean"),
-            ["also asks for: above_range as percentage."],
+            [
+                "also asks for: above_range as percentage.",
+                "Parts of the time come from get_time_in_range.",
+            ],
             together(
                 statistics("mean"), time_in_range(["above_range"], ["percentage"])
             ),
@@ -255,14 +258,15 @@ async def test_general_question_gets_only_the_fixed_summary(
     [
         (
             "Какой был сахар в ноябре 2025?",
-            "names no value. Request exactly this summary: mean, minimum, maximum,"
-            " in_range as percentage, below_range as percentage, above_range as"
-            " percentage.",
+            "names no value. Request exactly this summary, both in one step:"
+            " get_statistics with values mean, minimum, maximum; get_time_in_range with"
+            " parts in_range, below_range, above_range and units percentage.",
         ),
         (
             "Compare October 2025 and November 2025",
-            "names no value. Request exactly this summary: mean, in_range as"
-            " percentage.",
+            "names no value. Request exactly this summary, both in one step:"
+            " get_statistics with values mean; get_time_in_range with parts in_range"
+            " and units percentage.",
         ),
         # The choice is left to the model.
         ("My average in November 2025", "names what it asks for."),

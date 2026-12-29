@@ -71,6 +71,7 @@ _PERIODS_OF_THE_QUESTION = (
     " result has every one of them. first_day and last_day are the days of a period,"
     " both included."
 )
+_PARTS_NOTE = " Parts of the time come from get_time_in_range."
 _ONLY_ASKED_FOR = "Exactly those that the question asks for, no others."
 
 
@@ -326,8 +327,9 @@ def validate_requests(
         return valid
 
     addition = (
-        f" The question also asks for: {missing}. Request everything it asks for in one"
-        " step."
+        f" The question also asks for: {missing}."
+        f"{_PARTS_NOTE if missing.time_in_range else ''}"
+        " Request everything it asks for in one step."
         if missing
         else ""
     )
