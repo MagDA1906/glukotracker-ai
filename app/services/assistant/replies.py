@@ -1,4 +1,4 @@
-"""Answers the backend gives itself when it cannot tell what the question is about."""
+"""Answers the backend gives itself when it cannot tell what a question asks for."""
 
 from app.services.assistant.periods import PeriodError
 from app.services.assistant.questions import (
@@ -6,8 +6,10 @@ from app.services.assistant.questions import (
     LimitsError,
     NotUnderstoodError,
     QuestionError,
+    UnclearValuesError,
 )
 from app.services.assistant.text import is_russian
+from app.services.assistant.values import Unclear
 
 # More would only repeat the question.
 _MAX_PARTS = 3
@@ -28,9 +30,73 @@ _ENGLISH_HINT = (
     " For advice on treatment, ask your doctor."
 )
 
+# In Russian and in English. The examples are questions that are understood.
+_UNCLEAR = {
+    Unclear.SHARE: (
+        "Не ясно, доля или длительность чего нужна: времени в целевом диапазоне, ниже"
+        " него или выше. Спросите, например: «сколько часов я был выше диапазона"
+        " вчера?»",
+        "It is not clear what you want a share or a length of time of: the time in,"
+        " below or above the target range. Ask, for example: how many hours was I"
+        " above the range yesterday?",
+    ),
+    Unclear.RANGE: (
+        "Не ясно, о каком диапазоне вопрос: время в целевом диапазоне или значения от"
+        " минимума до максимума. Спросите, например: «минимум и максимум за вчера» или"
+        " «время в диапазоне вчера».",
+        "It is not clear which range you mean: the time in the target range, or the"
+        " values from minimum to maximum. Ask, for example: minimum and maximum"
+        " yesterday, or time in range yesterday.",
+    ),
+    Unclear.TOGETHER: (
+        "Не ясно, как связаны показатели в вопросе. Назовите каждый отдельно через"
+        " «и», например: «средний сахар и время выше 8 вчера». Сравнить среднее,"
+        " минимум или максимум с пределом нельзя, как и посчитать среднее от времени в"
+        " диапазоне или число измерений в нём.",
+        "It is not clear how the values in the question belong together. Name each one"
+        ' on its own and join them with "and", for example: my average and time above'
+        " 8 yesterday. An average, minimum or maximum cannot be compared with a limit,"
+        " and there is no average of the time in range and no number of measurements in"
+        " it.",
+    ),
+    Unclear.LEVEL: (
+        "Не ясно, что значит «высокий» или «низкий»: среднее, максимум, минимум или"
+        " время выше или ниже диапазона. Спросите, например: «самый высокий сахар"
+        " вчера».",
+        'It is not clear what "high" or "low" means here: the average, the maximum,'
+        " the minimum, or the time above or below the range. Ask, for example: my"
+        " highest glucose yesterday.",
+    ),
+    Unclear.COMPARISON: (
+        "Не ясно, что с чем сравнить. Назовите два периода, например: «сравни эту"
+        " неделю с прошлой неделей». Изменения внутри одного периода не считаются.",
+        "It is not clear what to compare. Name two periods, for example: compare this"
+        " week with last week. Changes within one period are not calculated.",
+    ),
+    Unclear.MEASUREMENTS: (
+        "Не ясно, что посчитать по измерениям. Можно узнать, сколько их всего за"
+        " период, но отдельных измерений, их доли в диапазоне и полноты данных здесь"
+        " нет. Спросите, например: «сколько у меня измерений вчера?»",
+        "It is not clear what to calculate from the measurements. I can tell how many"
+        " there are in a period, but I give no single measurements, no share of them"
+        " in range and not how complete the data is. Ask, for example: how many"
+        " measurements do I have yesterday?",
+    ),
+    Unclear.DATA_RANGE: (
+        "Время первого и последнего измерения известно только для всех данных. Не"
+        " называйте другой период, например: «за какой период у меня есть данные?»",
+        "The times of the first and the last measurement are only known of all data."
+        " Name no other period, for example: what period does my data cover?",
+    ),
+    Unclear.NOTHING: (
+        "Не понял, что посчитать.",
+        "It is not clear what to calculate.",
+    ),
+}
+
 
 def word_question_error(error: QuestionError | PeriodError, question: str) -> str:
-    """Say why there are no values, in Russian or else in English."""
+    """Say what is not clear or not possible, in Russian or else in English."""
     russian = is_russian(question)
     reason = _word_reason(error, russian=russian)
     return reason + (_RUSSIAN_HINT if russian else _ENGLISH_HINT)
@@ -63,6 +129,8 @@ def _word_reason(error: QuestionError | PeriodError, *, russian: bool) -> str:
                 " date with its own year, and both periods of a comparison. There can"
                 f" be at most {MAX_PERIODS} periods."
             )
+        case UnclearValuesError(unclear=unclear):
+            return _UNCLEAR[unclear][0 if russian else 1]
         case LimitsError():
             return (
                 "Такие пределы не подходят: нижний должен быть больше нуля и меньше"
