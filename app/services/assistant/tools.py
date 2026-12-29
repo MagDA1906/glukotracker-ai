@@ -549,34 +549,38 @@ def _describe_compared(
 
 
 def leave_out_refused(answer: str, tool_calls: Sequence[ToolCall]) -> list[ToolCall]:
-    """Leave out statistics that a refusal does not use, and comparisons with them."""
+    """Leave out results that a refusal does not use, and comparisons with them."""
 
-    def bounds(period: dict[str, Any]) -> tuple[str | None, str | None]:
-        return period["start"], period["end"]
+    def key(call: ToolCall, period: dict[str, Any]) -> tuple[Any, ...]:
+        """Tell results apart, also those for the same period with other limits."""
+        limits = call.arguments.get("lower_bound"), call.arguments.get("upper_bound")
+        return call.name, period["start"], period["end"], *limits
 
-    results = [call.result for call in tool_calls if call.name == STATISTICS_TOOL.name]
+    period_tools = (STATISTICS_TOOL.name, TIME_IN_RANGE_TOOL.name)
+    calls = [call for call in tool_calls if call.name in period_tools]
     refused = set()
-    for result in results:
+    for call in calls:
+        own_key = key(call, call.result)
         comparisons = [
             comparison
-            for other in results
-            for comparison in other.get("compared_with", [])
-            if bounds(result) in (bounds(other), bounds(comparison))
+            for other in calls
+            for comparison in other.result.get("compared_with", [])
+            if own_key in (key(other, other.result), key(other, comparison))
         ]
-        if refuses_without_numbers(answer, result, comparisons):
-            refused.add(bounds(result))
+        if refuses_without_numbers(answer, call.result, comparisons):
+            refused.add(own_key)
 
     kept = []
     for call in tool_calls:
-        if call.name == STATISTICS_TOOL.name:
-            if bounds(call.result) in refused:
+        if call.name in period_tools:
+            if key(call, call.result) in refused:
                 continue
 
             result = dict(call.result)
             comparisons = [
                 comparison
                 for comparison in result.pop("compared_with", [])
-                if bounds(comparison) not in refused
+                if key(call, comparison) not in refused
             ]
             if comparisons:
                 result["compared_with"] = comparisons

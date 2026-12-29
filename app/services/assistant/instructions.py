@@ -75,6 +75,8 @@ def build_correction(own_numbers: Sequence[str]) -> str:
         f"No tool returned these numbers: {', '.join(own_numbers)}. Write the whole"
         " answer to the question again, in the language of the question, with numbers"
         " only as the tools returned them. Differences between periods are in"
-        " compared_with. If the question asks for a value that no"
-        " result has, say that it is not supported. Do not mention this correction."
+        " compared_with. Repeat a duration whole and in the same units, and give one"
+        " in, below or above the target range together with covered_duration. If the"
+        " question asks for a value that no result has, say that it is not supported."
+        " Do not mention this correction."
     )

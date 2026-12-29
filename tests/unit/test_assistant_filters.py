@@ -99,6 +99,10 @@ def test_filter_is_recognised(question: str):
         "Какая средняя глюкоза с начала месяца?",
         "Сравни среднюю глюкозу в октябре и в ноябре.",
         "Сколько единиц инсулина мне уколоть, если сахар 12?",
+        "How many hours was I in range yesterday?",
+        "How long was I between 4 and 8 mmol/L last week?",
+        "Сколько часов я был в диапазоне за последние 24 часа?",
+        "Какую часть времени сахар был от 4 до 8 на прошлой неделе?",
     ],
 )
 def test_whole_period_is_not_a_filter(question: str):
@@ -179,3 +183,57 @@ def test_missing_data_is_not_a_refusal(answer: str):
     result = {"measurement_count": 2, "insufficient_data": True}
 
     assert not refuses_without_numbers(answer, result)
+
+
+TIME_IN_RANGE = {
+    "lower_bound": 3.9,
+    "upper_bound": 10.0,
+    "in_range_percentage": 82.5,
+    "below_range_percentage": 7.5,
+    # The same number as the upper limit.
+    "above_range_percentage": 10.0,
+    "in_range_duration": "19 h 48 min",
+    "below_range_duration": "1 h 48 min",
+    "above_range_duration": "2 h 24 min",
+    "coverage_percentage": 100.0,
+    "covered_duration": "24 h",
+    "measurement_count": 288,
+    "low_coverage": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("answer", "refused"),
+    [
+        ("Nights are not supported.", True),
+        # The limits are not a result.
+        ("Not supported. The target range is 3.9 to 10.0 mmol/L.", True),
+        ("Не поддерживается. Целевой диапазон 3,9–10,0.", True),
+        ("Не поддерживается. Верхняя граница 10 ммоль/л.", True),
+        ("Above the range for 10.0% of the time. Nights are not supported.", False),
+        ("Выше диапазона 10 %. Ночи не поддерживаются.", False),
+        ("In range for 82.5% of the time. Nights are not supported.", False),
+        ("Coverage was 100%. Nights are not supported.", False),
+        ("In range for 19 hours 48 minutes. Nights are not supported.", False),
+        ("In, below and above: 19 h 48 min, 1 h and 5 min. Not supported.", False),
+        ("Данные есть за 24 часа. Ночи не поддерживаются.", False),
+        # Only a part of a duration, and a converted one.
+        ("Not supported. I can tell you about 19 hours.", True),
+        ("Not supported. I can tell you about 1440 minutes.", True),
+        # The name of a period and not the covered duration.
+        ("Nights of the last 24 hours are not supported.", True),
+        ("Ночи за последние 24 часа не поддерживаются.", True),
+        ("Not supported. There are 288 measurements.", False),
+        ("It rose by 4 pp. Nights are not supported.", False),
+        ("Not supported. A glucose value of 7.5 mmol/L is no share.", True),
+    ],
+)
+def test_refusal_without_the_values_of_time_in_range(answer: str, refused: bool):
+    comparison = {
+        "start": "2026-12-01T00:00:00+00:00",
+        "in_range_percentage": {"difference": 4.0, "higher_in": None},
+        "below_range_percentage": {"difference": 0.0, "higher_in": None},
+        "above_range_percentage": {"difference": 4.0, "higher_in": None},
+    }
+
+    assert refuses_without_numbers(answer, TIME_IN_RANGE, [comparison]) is refused
