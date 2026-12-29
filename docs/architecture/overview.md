@@ -283,7 +283,7 @@ Questions can only be about the periods above. Filters by time of day, such as "
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings and languages are left to the model, which is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the descriptions of the tools for a period both say it.
-3. If the model refuses in its own words after statistics ran, `tool_calls` leave out every result of `get_statistics` of which the text repeats no number, including the differences, and the comparisons with it. Numbers are found in the same way as for the [check of an answer](#numbers-in-an-answer), so a day does not count. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
+3. If the model refuses in its own words after `get_statistics` or `get_time_in_range` ran, `tool_calls` leave out every result of which the text repeats no number, including the differences and durations, and the comparisons with it. Repeating only the limits of the **Target Range** does not count. Numbers are found in the same way as for the [check of an answer](#numbers-in-an-answer), so a day does not count. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
 - Only the first level is a guarantee. If the model does not recognise an unlisted wording at all, it can still answer with values for the whole period.
@@ -304,10 +304,12 @@ All periods except `all_data` and those counted back from now (`last_hours`, `la
 The backend checks the text before it returns it (`app/services/assistant/numbers.py`), because instructions alone did not stop the model from calculating. In trials with 195 questions, 0 to 5 answers had a number of its own, depending on the wording of the instructions.
 
 - Every glucose value, percentage and number of measurements must be in a tool result of this question, in the question itself, or be the number of measurements in the Data Range. So must any other number with decimals.
-- If one is not, the model gets its answer back with these numbers and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
+- A length of time with hours or minutes must equal a duration in a tool result, or a length in the question or in the arguments of the period, such as 24 hours for `last_hours` (`app/services/assistant/durations.py`). It is compared as a whole and as it is written, in Russian or English, without converting units. For `51 h 5 min`, "51 час 5 минут" is accepted; "51 час", "2 дня 3 часа 5 минут" and "3065 minutes" are not. "3 hours and 45 minutes" is one length, so it is not accepted because `3 h` and `45 min` are in the result, unless it stands in a list such as "24 h, 3 h and 45 min".
+- Lengths of time are compared only with each other: "10 hours" is not accepted because a limit is 10.0. Lengths in days, weeks, months or years alone are not checked, because they are normally the length of a period.
+- If one is not known, the model gets its answer back with these numbers and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
 - If the second answer has such a number too, or no call is left, the question ends with `502`.
-- Dates, times, lengths of periods and other whole numbers without a unit are not checked, except as a difference ("the difference is 2"). A number such as 05.12 without a unit counts as a day.
-- The text is searched for common Russian and English wordings, so an unusual one can be missed. So is a calculated number that equals a given one or is written in words, such as "twice as high". A given number next to the wrong statistic or period is not noticed either.
+- Dates, times and other whole numbers without a unit are not checked, except as a difference ("the difference is 2"). A number such as 05.12 without a unit counts as a day.
+- The text is searched for common Russian and English wordings, so an unusual one can be missed, such as a duration whose unit stands before it ("hours in range: 54"). So is a calculated number that equals a given one or is written in words, such as "twice as high". A given number next to the wrong statistic or period is not noticed either.
 
 ### Request Flow
 

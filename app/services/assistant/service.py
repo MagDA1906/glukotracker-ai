@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -23,6 +24,12 @@ from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
 from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
+from app.services.assistant.durations import (
+    find_own_lengths,
+    lengths_in_arguments,
+    lengths_in_result,
+    lengths_in_text,
+)
 from app.services.assistant.errors import ModelCallsUsedUpError, OwnNumbersError
 from app.services.assistant.filters import (
     names_unsupported_filter,
@@ -156,11 +163,8 @@ class AssistantService:
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
 
             if isinstance(reply, TextAnswer):
-                own_numbers = find_own_numbers(
-                    reply.text,
-                    known=numbers_in_text(question)
-                    | numbers_in_results([data_range.measurement_count])
-                    | numbers_in_results(tool_call.result for tool_call in tool_calls),
+                own_numbers = _find_own_numbers_and_lengths(
+                    reply.text, question, data_range, tool_calls
                 )
                 if own_numbers:
                     # Without the numbers: they are health data, even if wrong.
@@ -343,3 +347,17 @@ class AssistantService:
             return await self.analytics.get_data_range(
                 dataset_id=dataset_id, user_id=user_id
             )
+
+
+def _find_own_numbers_and_lengths(
+    answer: str, question: str, data_range: DataRange, tool_calls: Sequence[ToolCall]
+) -> list[str]:
+    """Return what the answer states although the backend did not give it."""
+    numbers = numbers_in_text(question) | numbers_in_results(
+        [data_range.measurement_count, *(call.result for call in tool_calls)]
+    )
+    lengths = lengths_in_text(question).union(
+        *(lengths_in_result(call.result) for call in tool_calls),
+        *(lengths_in_arguments(call.arguments) for call in tool_calls),
+    )
+    return find_own_numbers(answer, numbers) + find_own_lengths(answer, lengths)

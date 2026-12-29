@@ -4,7 +4,9 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from app.services.assistant.numbers import find_values, to_float
+from app.services.assistant.durations import lengths_in_result, states_length
+from app.services.assistant.numbers import Value, find_values
+from app.services.assistant.text import NUMBER
 
 # Only whole periods are supported. The real model understood such questions and
 # still requested statistics for the whole period, so this does not depend on it.
@@ -82,6 +84,12 @@ _REFUSAL = re.compile(
     r"|(?:\bnot|n['’]t)\s+(?:available|possible)\b",
     re.IGNORECASE,
 )
+# "The last 24 hours" is a period, even if a duration in it is 24 h too.
+_NAMED_PERIOD = re.compile(
+    rf"\b(?:last|past|previous|последни[а-яё]+)\s+{NUMBER}[\s-]*\w+", re.IGNORECASE
+)
+_STATISTICS = ("mean", "minimum", "maximum")
+_SHARES = ("in_range_percentage", "below_range_percentage", "above_range_percentage")
 _CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
 
 
@@ -91,26 +99,55 @@ def names_unsupported_filter(question: str) -> bool:
 
 def refuses_without_numbers(
     answer: str,
-    statistics: Mapping[str, Any],
+    result: Mapping[str, Any],
     comparisons: Iterable[Mapping[str, Any]] = (),
 ) -> bool:
-    """Tell whether the answer is a refusal that uses nothing of these statistics.
+    """Tell whether the answer is a refusal that uses nothing of this result.
 
-    They then cover something else than the question, such as the whole month
-    instead of its nights. An answer that is not a refusal keeps its statistics
+    The result then covers something else than the question, such as the whole month
+    instead of its nights. An answer that is not a refusal keeps its results
     even without their numbers, so that a wrong number can be noticed. So does one
     about too little data: there are no values, and it can sound like a refusal.
-    comparisons are those with another period in which these statistics took part.
+    comparisons are those with another period in which this result took part.
     """
-    if "insufficient_data" in statistics or not _REFUSAL.search(answer):
+    if "insufficient_data" in result or not _REFUSAL.search(answer):
         return False
 
-    fields = ("mean", "minimum", "maximum")
-    known = {statistics[name] for name in (*fields, "measurement_count")}
-    known.update(
+    if "in_range_percentage" in result:
+        return not _states_time_in_range(answer, result, comparisons)
+
+    known = _known_numbers(result, comparisons, _STATISTICS)
+    return known.isdisjoint(value.number for value in find_values(answer))
+
+
+def _states_time_in_range(
+    answer: str, result: Mapping[str, Any], comparisons: Iterable[Mapping[str, Any]]
+) -> bool:
+    known = _known_numbers(result, comparisons, _SHARES)
+    known.add(result["coverage_percentage"])
+    limits = (result["lower_bound"], result["upper_bound"])
+
+    def can_be_a_result(value: Value) -> bool:
+        # A limit can be the same number as a share.
+        return value.kind == "percentage or count" or (
+            value.kind is None and value.number not in limits
+        )
+
+    return any(
+        value.number in known and can_be_a_result(value)
+        for value in find_values(answer)
+    ) or states_length(_NAMED_PERIOD.sub("", answer), lengths_in_result(result))
+
+
+def _known_numbers(
+    result: Mapping[str, Any],
+    comparisons: Iterable[Mapping[str, Any]],
+    fields: tuple[str, ...],
+) -> set[float]:
+    """Return the values, their differences and the number of measurements."""
+    return {result[name] for name in (*fields, "measurement_count")} | {
         comparison[name]["difference"] for comparison in comparisons for name in fields
-    )
-    return known.isdisjoint(to_float(value) for value in find_values(answer))
+    }
 
 
 def word_refusal(question: str) -> str:

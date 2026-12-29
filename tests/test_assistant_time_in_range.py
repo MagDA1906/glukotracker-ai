@@ -11,6 +11,7 @@ from app.llm.provider import (
     ToolRequest,
     ToolRequests,
     ToolResultMessage,
+    UserMessage,
 )
 from tests.assistant import (
     ask,
@@ -554,3 +555,120 @@ async def test_time_in_range_with_too_little_data_is_not_compared(
     assert response.status_code == 200
     assert "compared_with" not in response.text
     assert "compared_with" not in str(provider.calls[-1][0][2:])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [
+        ("Such a filter is not supported.", []),
+        ("Not supported. The range is 3.9 to 10.0 mmol/L.", []),
+        # The comparison with the second day is left out together with it.
+        ("In range 55.6%. Nights are not supported.", [(3, False)]),
+        ("In range for 10 min. Nights are not supported.", [(2, False)]),
+        ("It rose by 33.3 pp. Nights are not supported.", [(2, False), (3, True)]),
+    ],
+    ids=["nothing", "limits", "percentage", "duration", "difference"],
+)
+async def test_refusal_keeps_only_the_time_in_range_it_uses(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    answer: str,
+    kept: list[tuple[int, bool]],
+):
+    dataset_id = await create_dataset(client, [*SECOND, *THIRD])
+    use_provider(
+        ScriptedProvider(time_in_range(whole_day(2), whole_day(3)), TextAnswer(answer))
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    results = [call["result"] for call in response.json()["tool_calls"]]
+    assert [
+        (int(result["first_day"][-2:]), "compared_with" in result) for result in results
+    ] == kept
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "In range for 10 min of 45 min, 22.2%. Coverage is 3.1%.",
+        "В диапазоне 10 минут, выше 35 минут. Есть данные за 45 минут.",
+        "The limits are 3.9 and 10.0 mmol/L. Below: 0%, 0 min.",
+        "It rose from 22.2% to 55.6%, by 33.3 pp or 33,3 п. п.",
+        # From the question.
+        "You asked about 2 hours 30 minutes.",
+        # From the arguments of the period.
+        "In the last 36 hours there was too little data.",
+    ],
+)
+async def test_answer_can_repeat_everything_of_time_in_range(
+    client: AsyncClient, use_provider: UseProvider, use_now: UseNow, answer: str
+):
+    use_now("2026-12-26T10:30:00+00:00")
+    dataset_id = await create_dataset(client, [*SECOND, *THIRD])
+    requests = time_in_range(
+        whole_day(2), whole_day(3), {"period": "last_hours", "n": 36}
+    )
+    provider = use_provider(ScriptedProvider(requests, TextAnswer(answer)))
+
+    response = await ask(
+        client, dataset_id, question="Was I in range for 2 h 30 min on 2 December?"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["answer"] == answer
+    assert len(provider.calls) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("answer", "own"),
+    [
+        # Below and above together.
+        ("Outside the range for 50.5% of the time.", "50.5"),
+        ("Outside the range for 24 h 20 min.", "24 h 20 min"),
+        # The difference between the durations.
+        ("Above for 20 min longer than in range.", "20 min"),
+        # Converted, shortened or rounded.
+        ("Above for 1 day 10 min.", "1 day 10 min"),
+        ("Above for 1450 minutes.", "1450 minutes"),
+        ("Above for 24 hours.", "24 hours"),
+        ("Above for about 25 hours.", "25 hours"),
+        # Equal to a limit, which is not a length.
+        ("Above for 10 hours.", "10 hours"),
+    ],
+)
+async def test_calculated_share_or_duration_is_corrected_once_and_never_returned(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    use_now: UseNow,
+    answer: str,
+    own: str,
+):
+    use_now("2026-12-26T10:30:00+00:00")
+    # In range for 23 h 50 min (49.5%), below for 10 min (0.3%)
+    # and above for 24 h 10 min (50.2%).
+    monday, tuesday = (datetime(2026, 12, day, tzinfo=UTC) for day in (14, 15))
+    dataset_id = await create_dataset(
+        client,
+        [
+            *every_5_minutes(monday, monday + timedelta(minutes=10), "3.0"),
+            *every_5_minutes(monday + timedelta(minutes=10), tuesday, "5.0"),
+            *every_5_minutes(tuesday, tuesday + timedelta(days=1), "12.0"),
+        ],
+    )
+    week = time_in_range({"period": "previous_week"})
+    provider = use_provider(
+        ScriptedProvider(week, TextAnswer(answer), TextAnswer(answer))
+    )
+
+    response = await ask(client, dataset_id, question="How long was I out of range?")
+
+    assert response.status_code == 502
+    correction = provider.calls[2][0][-1]
+    assert isinstance(correction, UserMessage)
+    assert f"these numbers: {own}." in correction.content
+    assert "covered_duration" in correction.content

@@ -51,6 +51,11 @@ KNOWN = {7.4, 4.2, 11.8, 8.0, 96.0, 8640.0}
         ("Основано на 3996 измерениях, измерений (3997)", ["3996", "3997"]),
         ("The mean of 2016 measurements", ["2016"]),
         ("| Среднее (ммоль/л) | 9 |", ["9"]),
+        ("It rose by 26 pp.", ["26"]),
+        ("Выше на 26 п. п., или на 27 п.п.", ["26", "27"]),
+        ("26 p.p. and 27 percentage points", ["26", "27"]),
+        # The minimum or minutes, but not known in either case.
+        ("Mean 7.4, 4.3 min", ["4.3"]),
         # A day and a month cannot have a unit.
         ("5.12 mmol/L", ["5.12"]),
     ],
@@ -89,6 +94,10 @@ def test_number_of_the_model_is_found(answer: str, own: list[str]):
         "| Показатель (ммоль/л) | 14.12–20.12 | 07.12–13.12 |",
         "| Ноябрь | 7,4 ммоль/л | 30 дней |",
         "7,4 ммоль/л — 7 дней",
+        "It rose by 8 pp and by 7.4 p.p., то есть на 7,4 п. п.",
+        "7.4 avg, 4.2 min, 11.8 max",
+        # Lengths of time are only compared with lengths of time.
+        "In range for 7.5 hours and 5 minutes",
         # The markers of a list.
         "Разница: 1) среднее 7,4; 2) минимум 4,2",
         "Разница:\n1. Среднее: 7,4 ммоль/л\n2. Минимум: 4,2 ммоль/л",
