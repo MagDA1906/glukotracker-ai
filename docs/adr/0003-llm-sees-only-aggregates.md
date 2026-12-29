@@ -1,6 +1,6 @@
 # Give the LLM only aggregates and let the backend compute periods and numbers
 
-The assistant answers questions about a **Dataset** with a language model that picks tools and explains their results. The model receives only permitted aggregates and metadata, such as statistics, **Time in Range** and the **Data Range**. It names a period symbolically ("November", "last 7 days"), and the backend computes its bounds and every number. The backend never gives it individual **Glucose Measurements** as such, or the identifiers or names of **Users** and **Datasets**. We chose this because glucose values are health data, and because in our trials a small local model picked the wrong year and read "last week" in two ways.
+The assistant answers questions about a **Dataset** with a language model that picks tools and explains their results. The model receives only permitted aggregates and metadata, such as statistics, **Time in Range** and the **Data Range**. It names a period symbolically ("November", "last 7 days"; since [ADR 0004](0004-read-periods-from-the-question.md) the backend reads it from the question instead), and the backend computes its bounds and every number. The backend never gives it individual **Glucose Measurements** as such, or the identifiers or names of **Users** and **Datasets**. We chose this because glucose values are health data, and because in our trials a small local model picked the wrong year and read "last week" in two ways.
 
 ## Considered Options
 

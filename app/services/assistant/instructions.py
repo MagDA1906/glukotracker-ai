@@ -4,6 +4,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.services.analytics.data_range import DataRange
+from app.services.assistant.questions import QuestionScope
 from app.services.assistant.tools import describe_data_range
 
 # Instructions to a model, not a guarantee: the backend must not rely on them.
@@ -16,7 +17,7 @@ hours, days, weeks or months, and about all data. If a question is about only so
 of the time in such a period, such as nights, clock times, weekends, Mondays or an \
 activity, call report_unsupported_filter and no other tool. Never ask for the whole \
 period instead, even as an addition. The last hours are a whole period, not clock \
-times: use last_hours for them.
+times.
 
 For all other questions:
 
@@ -24,19 +25,16 @@ For all other questions:
 tool even if the answer seems known already.
 - Never calculate, add or subtract, and never work out dates yourself. Give \
 numbers and times as the tools return them.
-- If the question names no period, use all_data. If no kind of period fits the \
-question, say that the period is not supported. Do not use another one instead.
-- Pass a year to a tool only if the question names one. Otherwise omit it.
-- If a date does not exist or the period is in the future, say so. Do not use \
-another date instead.
-- To compare periods, call the tool for each of them. The later result has the \
+- The periods and the limits of the target range are already taken from the question \
+and are given below. The tools use exactly these and take no arguments. Without a \
+period in the question it is all_data.
+- If there are several periods, one call gives all of them. The later ones have the \
 difference in compared_with. Give the value of each period and this difference as it \
 is. Differences between percentages are in percentage points. There are none between \
 durations: give both durations and the difference between the percentages.
 - A relative difference in percent, the spread between minimum and maximum and other \
 values that no result has are not supported: say so if asked for them, and give the \
 values there are.
-- Name limits of the target range to a tool only if the question names them.
 - Give a duration in hours and minutes as it is in the result. Only the words for the \
 units follow the language of the answer. Never convert it: not into days, not into \
 minutes alone, not into a percentage. Give a duration in, below or above the target \
@@ -57,15 +55,29 @@ doses: refer the user to a doctor.
 
 
 def build_instructions(
-    *, now: datetime, timezone: ZoneInfo, data_range: DataRange
+    *,
+    now: datetime,
+    timezone: ZoneInfo,
+    data_range: DataRange,
+    scope: QuestionScope,
+    russian: bool,
 ) -> str:
     context = json.dumps(describe_data_range(data_range, timezone))
+    periods = json.dumps(
+        [period.model_dump(exclude_none=True) for period in scope.periods]
+    )
+    limits = scope.target_range
 
     return (
         f"{INSTRUCTIONS}\n\n"
         f"Current time: {now.astimezone(timezone).isoformat(timespec='seconds')}\n"
         f"Time zone: {timezone.key}\n"
-        f"Data range: {context}"
+        f"Data range: {context}\n"
+        f"Periods of the question: {periods}\n"
+        f"Target range: {limits.lower_bound} to {limits.upper_bound} mmol/L\n"
+        # Without this the model answered some English questions in Russian or French.
+        "Language of the question and of the answer:"
+        f" {'Russian' if russian else 'English'}"
     )
 
 

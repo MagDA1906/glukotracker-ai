@@ -44,18 +44,21 @@ from app.services.assistant.numbers import (
     numbers_in_results,
     numbers_in_text,
 )
-from app.services.assistant.periods import Interval
+from app.services.assistant.periods import Interval, PeriodError, compute_interval
+from app.services.assistant.questions import QuestionError, read_question
+from app.services.assistant.replies import word_question_error
+from app.services.assistant.text import is_russian
 from app.services.assistant.tools import (
     DATA_RANGE_TOOL,
     STATISTICS_TOOL,
     TIME_IN_RANGE_TOOL,
     TOOL_DEFINITIONS,
     DataRangeRequest,
-    PeriodRequest,
     PeriodResult,
     PeriodStatistics,
     PeriodTimeInRange,
     RejectedRequestsError,
+    RequestedPeriod,
     StatisticsRequest,
     TimeInRangeRequest,
     ToolCall,
@@ -65,6 +68,7 @@ from app.services.assistant.tools import (
     describe_for_model,
     describe_statistics,
     describe_time_in_range,
+    join_for_model,
     leave_out_refused,
     reports_unsupported_filter,
     validate_requests,
@@ -148,9 +152,33 @@ class AssistantService:
         if names_unsupported_filter(question):
             return self._decline_filter(question)
 
+        try:
+            scope = read_question(question)
+            periods = [
+                RequestedPeriod(
+                    period,
+                    compute_interval(
+                        period, now=now, timezone=timezone, data_range=data_range
+                    ),
+                )
+                for period in scope.periods
+            ]
+        except (QuestionError, PeriodError) as error:
+            # Without the message: words of the question could be in it.
+            logger.info("Question declined: reason=%s", type(error).__name__)
+            return AssistantAnswer(
+                answer=word_question_error(error, question), tool_calls=[]
+            )
+
         messages: list[Message] = [
             SystemMessage(
-                build_instructions(now=now, timezone=timezone, data_range=data_range)
+                build_instructions(
+                    now=now,
+                    timezone=timezone,
+                    data_range=data_range,
+                    scope=scope,
+                    russian=is_russian(question),
+                )
             ),
             UserMessage(question),
         ]
@@ -194,9 +222,8 @@ class AssistantService:
                 valid_requests = validate_requests(
                     reply.requests,
                     allowance=MAX_TOOL_CALLS - len(tool_calls),
-                    now=now,
-                    timezone=timezone,
-                    data_range=data_range,
+                    periods=periods,
+                    target_range=scope.target_range,
                 )
             except RejectedRequestsError as rejection:
                 errors = rejection.errors
@@ -208,32 +235,32 @@ class AssistantService:
                 )
                 continue
 
-            for request in valid_requests:
-                started = time.monotonic()
-                tool_call = await self._run(
-                    request,
-                    dataset_id=dataset_id,
-                    user_id=user_id,
-                    timezone=timezone,
-                    earlier=earlier,
-                )
-                logger.info(
-                    "Tool finished: name=%s duration=%.2fs",
-                    tool_call.name,
-                    time.monotonic() - started,
-                )
-                tool_calls.append(tool_call)
-                messages.append(
-                    ToolResultMessage(
-                        tool_call.name,
-                        json.dumps(
-                            describe_for_model(
-                                tool_call.result,
-                                unfinished=isinstance(request, PeriodRequest)
-                                and request.unfinished,
-                            )
-                        ),
+            for request, runs in zip(reply.requests, valid_requests, strict=True):
+                results = []
+                for run in runs:
+                    started = time.monotonic()
+                    tool_call = await self._run(
+                        run,
+                        dataset_id=dataset_id,
+                        user_id=user_id,
+                        timezone=timezone,
+                        earlier=earlier,
                     )
+                    logger.info(
+                        "Tool finished: name=%s duration=%.2fs",
+                        tool_call.name,
+                        time.monotonic() - started,
+                    )
+                    tool_calls.append(tool_call)
+                    results.append(
+                        describe_for_model(
+                            tool_call.result,
+                            unfinished=not isinstance(run, DataRangeRequest)
+                            and run.requested.unfinished,
+                        )
+                    )
+                messages.append(
+                    ToolResultMessage(request.name, json.dumps(join_for_model(results)))
                 )
 
         raise ModelCallsUsedUpError("no model calls left")
@@ -266,7 +293,8 @@ class AssistantService:
                     arguments={},
                     result=describe_data_range(data_range, timezone),
                 )
-            case StatisticsRequest(interval=interval):
+            case StatisticsRequest(requested=requested):
+                interval = requested.interval
                 statistics = await self._get_statistics(
                     interval, dataset_id=dataset_id, user_id=user_id
                 )
@@ -279,10 +307,11 @@ class AssistantService:
                 earlier.append(current)
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
-                    arguments=describe_arguments(request, timezone),
+                    arguments=describe_arguments(requested, timezone),
                     result=result,
                 )
-            case TimeInRangeRequest(interval=interval, target_range=target_range):
+            case TimeInRangeRequest(requested=requested, target_range=target_range):
+                interval = requested.interval
                 time_in_range = PeriodTimeInRange(
                     interval,
                     target_range,
@@ -301,7 +330,7 @@ class AssistantService:
                 earlier.append(time_in_range)
                 return ToolCall(
                     name=TIME_IN_RANGE_TOOL.name,
-                    arguments=describe_arguments(request, timezone),
+                    arguments=describe_arguments(requested, timezone, target_range),
                     result=result,
                 )
 

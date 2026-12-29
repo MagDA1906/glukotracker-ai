@@ -7,7 +7,6 @@ from pydantic import TypeAdapter
 
 from app.services.analytics.data_range import DataRange
 from app.services.assistant.periods import (
-    PERIOD_PARAMETERS,
     AllData,
     Interval,
     LastDays,
@@ -588,9 +587,3 @@ def test_month_that_begins_before_the_calendar_is_an_error():
     # In UTC this would be in the year 0.
     with pytest.raises(PeriodError, match="year 1"):
         compute_calendar("2026-12-26 10:30", "Asia/Tokyo", "month", month=1, year=1)
-
-
-def test_model_is_offered_exactly_the_periods_that_are_accepted():
-    accepted = PERIOD.json_schema()["discriminator"]["mapping"]
-
-    assert sorted(PERIOD_PARAMETERS["properties"]["period"]["enum"]) == sorted(accepted)
