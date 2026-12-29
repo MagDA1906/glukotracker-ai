@@ -617,6 +617,45 @@ async def test_question_that_is_not_understood_gets_no_values(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
+    ("question", "unclear"),
+    [
+        ("Сколько процентов в ноябре?", "доля или длительность"),
+        ("How long in November?", "a share or a length of time"),
+        ("Какой был диапазон в ноябре?", "целевом диапазоне"),
+        ("What was my glucose range in November?", "target range"),
+        ("Среднее за ноябрь было выше 8?", "как связаны"),
+        ("Was my average above 8 in November?", "belong together"),
+        ("Был ли сахар высоким в ноябре?", "«высокий» или «низкий»"),
+        ("Was my sugar high in November?", '"high" or "low"'),
+        ("Как изменился сахар в ноябре?", "два периода"),
+        ("How did my sugar change in November?", "two periods"),
+        ("Покажи измерения за ноябрь", "отдельных измерений"),
+        ("Show my measurements in November", "single measurements"),
+        ("За какой период данные в ноябре?", "для всех данных"),
+        ("When was my first measurement in November?", "of all data"),
+        ("Привет!", "Не понял, что посчитать"),
+        ("Hello!", "what to calculate"),
+    ],
+)
+async def test_unclear_values_are_asked_about_without_the_model(
+    client: AsyncClient, use_provider: UseProvider, question: str, unclear: str
+):
+    # The mean of November is 5.8, its minimum 4.2 and its maximum 7.3.
+    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
+    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("5.8")))
+
+    response = await ask(client, dataset_id, question=question)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tool_calls"] == []
+    assert unclear in body["answer"]
+    assert not re.search(r"\d[.,]\d", body["answer"])
+    assert provider.calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     ("question", "period", "start", "end"),
     [
         (
@@ -1596,13 +1635,18 @@ async def test_logs_of_a_question_that_is_not_understood_do_not_quote_it(
     dataset_id = await create_dataset(client)
     use_provider(ScriptedProvider())
 
-    for question in ["PRIVATE-QUESTION", "My average in November 2099"]:
+    for question in [
+        "PRIVATE-QUESTION",
+        "My average in November 2099",
+        "Was my average above 13.7 in November?",
+    ]:
         assert (await ask(client, dataset_id, question=question)).status_code == 200
 
     text = logged()
     assert_nothing_private(text)
     assert "Question declined: reason=NotUnderstoodError" in text
     assert "Question declined: reason=PeriodError" in text
+    assert "Question declined: reason=UnclearValuesError" in text
 
 
 def refuse(request: Request) -> Response:

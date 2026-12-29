@@ -1,4 +1,4 @@
-"""Reads the periods and limits a question names. The model has no part in this.
+"""Reads the periods, limits and values of a question. The model has no part in this.
 
 A model misread "с начала месяца" as all data, and nothing in its answer showed it. So
 every word has to be understood here. Looking for suspicious words instead is not
@@ -15,6 +15,15 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.services.analytics.time_in_range import TargetRange
 from app.services.assistant.periods import AllData, Dates, Month, Period, WholeYear
+from app.services.assistant.values import (
+    ABOVE_MARK,
+    BELOW_MARK,
+    BETWEEN_MARK,
+    PERIOD_MARK,
+    QuestionValues,
+    Unclear,
+    read_values,
+)
 from app.services.assistant.vocabulary import (
     COMPARE,
     CONNECTORS,
@@ -28,6 +37,7 @@ from app.services.assistant.vocabulary import (
 # With both tools for each of them, as many as may run for a question.
 MAX_PERIODS = 4
 
+_ALL_DATA = AllData(period="all_data")
 _PERIOD_ADAPTER: TypeAdapter[Period] = TypeAdapter(Period)
 _SEPARATOR = re.compile(r"[\s.,:;!?()\"'«»„“”…-]+")
 _WORD = re.compile(r"[^\s,;!?()\"«»„“”…]+")
@@ -45,6 +55,7 @@ class QuestionScope:
 
     periods: tuple[Period, ...]
     target_range: TargetRange
+    asked: QuestionValues
 
 
 class QuestionError(ValueError):
@@ -61,6 +72,14 @@ class NotUnderstoodError(QuestionError):
 
 class LimitsError(QuestionError):
     """The limits are not positive, or the lower one is not below the upper one."""
+
+
+class UnclearValuesError(QuestionError):
+    """The period is clear, but not which values are asked for."""
+
+    def __init__(self, unclear: Unclear) -> None:
+        super().__init__("Values not clear")
+        self.unclear = unclear
 
 
 @dataclass(frozen=True)
@@ -86,10 +105,13 @@ def read_question(question: str) -> QuestionScope:
     limits: dict[str, set[Decimal]] = {"lower_bound": set(), "upper_bound": set()}
     known: set[str] = set()
     unknown: list[str] = []
+    # The question with marks instead of periods and limits.
+    marked: list[str] = []
     position = after_period = after_unknown = 0
 
     while position < len(text):
         if separator := _SEPARATOR.match(text, position):
+            marked.append(separator[0])
             position = separator.end()
             continue
 
@@ -97,18 +119,22 @@ def read_question(question: str) -> QuestionScope:
             period, end = found
             before = text[after_period:position]
             named.append(_NamedPeriod(period, text[position:end], before))
+            marked.append(PERIOD_MARK)
             position = after_period = end
             continue
 
         for pattern, read in LIMITS:
             if match := pattern.match(text, position):
-                for name, value in read(match).items():
+                named_limits = read(match)
+                for name, value in named_limits.items():
                     limits[name].add(value)
+                marked.append(_mark_limits(named_limits))
                 break
         else:
             match = _match_known(text, position)
             if match is not None:
                 known.add(match[0].lower())
+                marked.append(match[0])
 
         if match is None:
             match = _WORD.match(text, position)
@@ -139,10 +165,21 @@ def read_question(question: str) -> QuestionScope:
     if len(periods) > MAX_PERIODS:
         raise NotUnderstoodError([])
 
-    return QuestionScope(
-        periods=periods or (AllData(period="all_data"),),
-        target_range=_target_range(limits),
+    periods = periods or (_ALL_DATA,)
+    target_range = _target_range(limits)
+    asked = read_values(
+        "".join(marked), period_count=len(periods), all_data=periods == (_ALL_DATA,)
     )
+    if isinstance(asked, Unclear):
+        raise UnclearValuesError(asked)
+
+    return QuestionScope(periods, target_range, asked)
+
+
+def _mark_limits(limits: dict[str, Decimal]) -> str:
+    if len(limits) == 2:
+        return BETWEEN_MARK
+    return ABOVE_MARK if "upper_bound" in limits else BELOW_MARK
 
 
 def _normalise(question: str) -> str:
