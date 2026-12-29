@@ -52,20 +52,24 @@ _UNCLEAR = {
         "Не ясно, как связаны показатели в вопросе. Назовите каждый отдельно через"
         " «и», например: «средний сахар и время выше 8 вчера». Сравнить среднее,"
         " минимум или максимум с пределом нельзя, как и посчитать среднее от времени в"
-        " диапазоне или число измерений в нём.",
+        " диапазоне или число измерений в нём. Доли и длительности разных частей"
+        " времени спросите отдельными вопросами.",
         "It is not clear how the values in the question belong together. Name each one"
         ' on its own and join them with "and", for example: my average and time above'
         " 8 yesterday. An average, minimum or maximum cannot be compared with a limit,"
         " and there is no average of the time in range and no number of measurements in"
-        " it.",
+        " it. Ask for percentages and lengths of time of different parts in separate"
+        " questions.",
     ),
     Unclear.LEVEL: (
-        "Не ясно, что значит «высокий» или «низкий»: среднее, максимум, минимум или"
-        " время выше или ниже диапазона. Спросите, например: «самый высокий сахар"
-        " вчера».",
-        'It is not clear what "high" or "low" means here: the average, the maximum,'
-        " the minimum, or the time above or below the range. Ask, for example: my"
-        " highest glucose yesterday.",
+        "Не ясно, что значит в вопросе «высокий», «низкий», «выше», «ниже» или «вне»"
+        " без предела: среднее, максимум, минимум или время выше или ниже диапазона."
+        " Спросите, например: «самый высокий сахар вчера» или «время выше диапазона и"
+        " время ниже диапазона вчера».",
+        'It is not clear what "high", "low", "above", "below" or "outside" means here'
+        " without a limit: the average, the maximum, the minimum, or the time above or"
+        " below the range. Ask, for example: my highest glucose yesterday, or time"
+        " above the range and time below the range yesterday.",
     ),
     Unclear.COMPARISON: (
         "Не ясно, что с чем сравнить. Назовите два периода, например: «сравни эту"
@@ -88,6 +92,14 @@ _UNCLEAR = {
         "The times of the first and the last measurement are only known of all data."
         " Name no other period, for example: what period does my data cover?",
     ),
+    Unclear.MOMENT: (
+        "Когда именно это было, здесь не считается. Можно узнать само значение или"
+        " длительность, например: «самый высокий сахар вчера» или «сколько часов я был"
+        " выше 10 вчера?»",
+        "When exactly it happened is not calculated. You can ask for the value itself"
+        " or for how long it was, for example: my highest glucose yesterday, or how"
+        " many hours was I above 10 yesterday?",
+    ),
     Unclear.NOTHING: (
         "Не понял, что посчитать.",
         "It is not clear what to calculate.",
@@ -99,6 +111,10 @@ def word_question_error(error: QuestionError | PeriodError, question: str) -> st
     """Say what is not clear or not possible, in Russian or else in English."""
     russian = is_russian(question)
     reason = _word_reason(error, russian=russian)
+    if isinstance(error, UnclearValuesError) and error.unclear is Unclear.DATA_RANGE:
+        # The hint would say to name a period.
+        return reason
+
     return reason + (_RUSSIAN_HINT if russian else _ENGLISH_HINT)
 
 

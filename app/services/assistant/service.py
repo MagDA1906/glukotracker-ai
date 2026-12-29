@@ -196,33 +196,31 @@ class AssistantService:
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
 
             if isinstance(reply, TextAnswer):
+                rejection: LLMError
                 if not tool_calls:
                     # Every question that is understood needs a result.
                     logger.warning("Answer rejected: no tool result")
-                    if corrected or call == MAX_MODEL_CALLS:
-                        raise NoResultError("no tool ran")
-
-                    corrected = True
-                    messages += [reply, UserMessage(build_request_for_tools())]
-                    continue
-
-                own_numbers = _find_own_numbers_and_lengths(
+                    rejection = NoResultError("no tool ran")
+                    correction = build_request_for_tools()
+                elif own_numbers := _find_own_numbers_and_lengths(
                     reply.text, question, data_range, tool_calls
-                )
-                if own_numbers:
+                ):
                     # Without the numbers: they are health data, even if wrong.
                     logger.warning("Answer rejected: numbers=%d", len(own_numbers))
-                    if corrected or call == MAX_MODEL_CALLS:
-                        raise OwnNumbersError("numbers that no tool returned")
+                    rejection = OwnNumbersError("numbers that no tool returned")
+                    correction = build_correction(own_numbers)
+                else:
+                    return AssistantAnswer(
+                        answer=reply.text,
+                        tool_calls=leave_out_refused(reply.text, tool_calls),
+                    )
 
-                    corrected = True
-                    messages += [reply, UserMessage(build_correction(own_numbers))]
-                    continue
+                if corrected or call == MAX_MODEL_CALLS:
+                    raise rejection
 
-                return AssistantAnswer(
-                    answer=reply.text,
-                    tool_calls=leave_out_refused(reply.text, tool_calls),
-                )
+                corrected = True
+                messages += [reply, UserMessage(correction)]
+                continue
 
             if reports_unsupported_filter(reply.requests):
                 return self._decline_filter(question)

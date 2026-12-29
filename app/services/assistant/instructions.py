@@ -88,6 +88,10 @@ def _describe_values(asked: QuestionValues) -> str:
     """Tell the summary, but leave the choice to the model if the question names it."""
     if asked.general:
         return f"it names no value. Request exactly this summary: {asked.values}."
+    if asked.without_unit:
+        return (
+            "it names what it asks for, but no unit for the time: use percentage alone."
+        )
     return "it names what it asks for."
 
 

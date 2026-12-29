@@ -161,8 +161,9 @@ TIME_IN_RANGE_TOOL = ToolDefinition(
         ),
         units=(
             RangeUnit,
-            "duration for how long, how much time or how many hours. percentage for"
-            " percent, a share or how often, and if the question names neither.",
+            "duration only for how long, how much time or how many hours. percentage"
+            " for percent, a share or how often, and alone if the question names no"
+            " unit, such as: time in range, time above 8. Both only if it names both.",
         ),
     ),
 )
@@ -301,7 +302,8 @@ def validate_requests(
         chosen |= values
         needless = values - asked
         errors.append(
-            f"The question does not ask for: {needless}. Nothing was run."
+            f"The question does not ask for: {needless}. Nothing was run. Leave out"
+            " only this and request everything else again."
             if needless
             else None
         )
@@ -314,7 +316,10 @@ def validate_requests(
         rest = f"Too many requests: {allowance} more can run. Nothing was run."
         missing = Values()
     elif any(errors):
-        rest = "This request is valid but was not run, because another one is not."
+        rest = (
+            "This request is valid but was not run, because another one is not. Repeat"
+            " it together with the corrected one."
+        )
     elif missing:
         rest = "This request is valid but was not run."
     else:
