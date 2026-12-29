@@ -211,7 +211,7 @@ The result of `get_time_in_range` for an hour of which 40 minutes are covered:
 
 #### Comparisons
 
-The model must not calculate, but with only two values it often subtracted them itself, even when told not to. So the result of `get_statistics` has the differences from every other period requested before it in the same question:
+The model must not calculate, but with only two values it often subtracted them itself, even when told not to. So the result of `get_statistics` has the differences from every other period requested before it in the same question, and so does that of `get_time_in_range`:
 
 ```json
 "compared_with": [
@@ -243,6 +243,7 @@ The model must not calculate, but with only two values it often subtracted them 
 ]
 ```
 
+- For `get_time_in_range` the entries are `in_range_percentage`, `below_range_percentage` and `above_range_percentage`, with differences in percentage points. Only results with the same limits are compared. Differences between durations are not given: periods differ in length and **Coverage**, so they would mislead. Asked for one, the model is instructed to give both durations and the difference between the percentages.
 - `start`, `end`, `first_day` and `last_day` are those of the other period.
 - `difference` is never negative. `higher_in` is the period with the higher value, and is `null` if the difference is 0.0. With a direction instead ("lower"), the model took it for that of the wrong period, saw a contradiction and subtracted the values itself.
 - The difference is calculated from the exact values and rounded once. It can therefore differ by 0.1 from the difference between the rounded values: 6.54 and 8.25 are shown as 6.5 and 8.3, and the difference is 1.7.

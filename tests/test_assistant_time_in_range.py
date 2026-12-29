@@ -427,3 +427,130 @@ async def test_model_is_told_how_to_use_time_in_range(
     assert isinstance(instructions, SystemMessage)
     for rule in ["always with covered_duration", "give below and above separately"]:
         assert rule in instructions.content
+
+
+def whole_day(number: int, **limits: float) -> dict[str, Any]:
+    date = f"12-{number:02}"
+    return {"period": "dates", "start": date, "end": date, "year": 2026} | limits
+
+
+# In range for 5 of 45 minutes (11.11%), below for none and above for 40 (88.89%).
+FIRST = on(1, ("10:00", "5.0"), ("10:05", "12.0"), ("10:15", "12.0"), ("10:30", "12.0"))
+# In range for 10 of 45 minutes (22.22%), below for none and above for 35 (77.78%).
+SECOND = on(
+    2, ("10:00", "5.0"), ("10:10", "12.0"), ("10:20", "12.0"), ("10:30", "12.0")
+)
+# In range for 25 of 45 minutes (55.56%), below for none and above for 20 (44.44%).
+THIRD = on(3, ("10:00", "5.0"), ("10:10", "5.0"), ("10:25", "12.0"), ("10:30", "12.0"))
+
+
+@pytest.mark.anyio
+async def test_backend_calculates_the_difference_between_percentages(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, [*FIRST, *SECOND])
+    provider = use_provider(
+        ScriptedProvider(
+            time_in_range(whole_day(1)), time_in_range(whole_day(2)), TextAnswer("Done")
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    first, second = (call["result"] for call in response.json()["tool_calls"])
+    assert "compared_with" not in first
+    first_days = {"first_day": "2026-12-01", "last_day": "2026-12-01"}
+    second_days = {"first_day": "2026-12-02", "last_day": "2026-12-02"}
+    first_bounds = {
+        "start": "2026-12-01T00:00:00+00:00",
+        "end": "2026-12-02T00:00:00+00:00",
+    }
+    second_bounds = {
+        "start": "2026-12-02T00:00:00+00:00",
+        "end": "2026-12-03T00:00:00+00:00",
+    }
+    assert (first["in_range_percentage"], second["in_range_percentage"]) == (11.1, 22.2)
+    assert second["compared_with"] == [
+        {
+            **first_bounds,
+            **first_days,
+            "in_range_percentage": {
+                "difference": 11.1,
+                "higher_in": second_bounds | second_days,
+            },
+            "below_range_percentage": {"difference": 0.0, "higher_in": None},
+            "above_range_percentage": {
+                "difference": 11.1,
+                "higher_in": first_bounds | first_days,
+            },
+        }
+    ]
+    given = given_to_the_model(provider)
+    [comparison] = given["compared_with"]
+    assert comparison["in_range_percentage"] == {
+        "difference": 11.1,
+        "higher_in": second_days,
+    }
+    assert "percentage points" in given["note"]
+
+
+@pytest.mark.anyio
+async def test_difference_is_calculated_from_exact_percentages(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, [*FIRST, *THIRD])
+    use_provider(
+        ScriptedProvider(time_in_range(whole_day(1), whole_day(3)), TextAnswer("Done"))
+    )
+
+    response = await ask(client, dataset_id)
+
+    first, third = (call["result"] for call in response.json()["tool_calls"])
+    assert first["above_range_percentage"] == 88.9
+    assert third["above_range_percentage"] == 44.4
+    [comparison] = third["compared_with"]
+    # 88.89 - 44.44, although the rounded ones differ by 44.5.
+    assert comparison["above_range_percentage"]["difference"] == 44.4
+
+
+@pytest.mark.anyio
+async def test_only_time_in_range_with_the_same_limits_is_compared(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, [*FIRST, *SECOND])
+    statistics = ToolRequests((ToolRequest("get_statistics", whole_day(1)),))
+    use_provider(
+        ScriptedProvider(
+            statistics,
+            time_in_range(
+                whole_day(1, upper_bound=11),
+                whole_day(1),
+                # The defaults, but named.
+                whole_day(2, lower_bound=3.9, upper_bound=10),
+            ),
+            TextAnswer("Done"),
+        )
+    )
+
+    response = await ask(client, dataset_id)
+
+    calls = response.json()["tool_calls"]
+    compared = [len(call["result"].get("compared_with", [])) for call in calls]
+    assert compared == [0, 0, 0, 1]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("days", [(1, 2), (2, 1)])
+async def test_time_in_range_with_too_little_data_is_not_compared(
+    client: AsyncClient, use_provider: UseProvider, days: tuple[int, int]
+):
+    dataset_id = await create_dataset(client, [*FIRST, *SECOND[:3]])
+    provider = use_provider(
+        ScriptedProvider(time_in_range(*map(whole_day, days)), TextAnswer("Done"))
+    )
+
+    response = await ask(client, dataset_id)
+
+    assert response.status_code == 200
+    assert "compared_with" not in response.text
+    assert "compared_with" not in str(provider.calls[-1][0][2:])

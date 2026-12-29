@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from app.services.analytics.statistics import ComparedValues
+
 # The time a measurement is valid for, unless the next one comes earlier.
 DEFAULT_MAX_GAP = timedelta(minutes=15)
 
@@ -41,6 +43,13 @@ class TimeInRangeStatistics:
     @property
     def coverage_percentage(self) -> Decimal | None:
         return _percentage(self.valid_duration, self.period_duration)
+
+
+@dataclass(frozen=True)
+class TimeInRangeComparison:
+    in_range_percentage: ComparedValues
+    below_range_percentage: ComparedValues
+    above_range_percentage: ComparedValues
 
 
 def _percentage(part: timedelta, whole: timedelta) -> Decimal | None:
@@ -139,5 +148,32 @@ def calculate_time_in_range(
         period_duration=end - start,
         measurement_count=sum(
             start <= measured_at < end for measured_at, _ in measurements
+        ),
+    )
+
+
+def compare_time_in_range(
+    first: TimeInRangeStatistics, second: TimeInRangeStatistics
+) -> TimeInRangeComparison | None:
+    """Return None if there are no percentages to compare."""
+    if (
+        first.in_range_percentage is None
+        or first.below_range_percentage is None
+        or first.above_range_percentage is None
+        or second.in_range_percentage is None
+        or second.below_range_percentage is None
+        or second.above_range_percentage is None
+    ):
+        return None
+
+    return TimeInRangeComparison(
+        in_range_percentage=ComparedValues(
+            first.in_range_percentage, second.in_range_percentage
+        ),
+        below_range_percentage=ComparedValues(
+            first.below_range_percentage, second.below_range_percentage
+        ),
+        above_range_percentage=ComparedValues(
+            first.above_range_percentage, second.above_range_percentage
         ),
     )
