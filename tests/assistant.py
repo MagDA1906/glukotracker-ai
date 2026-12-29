@@ -6,9 +6,23 @@ from typing import Any
 
 from httpx import AsyncClient, Response
 
-from app.llm.provider import Message, ToolRequests, ToolResultMessage
+from app.llm.provider import Message, ToolRequest, ToolRequests, ToolResultMessage
 
 DATASETS = "/api/v1/datasets"
+DATA_RANGE = ToolRequests((ToolRequest("get_dataset_data_range", {}),))
+
+
+def statistics(*values: str) -> ToolRequests:
+    return ToolRequests((ToolRequest("get_statistics", {"values": list(values)}),))
+
+
+def time_in_range(parts: list[str], units: list[str]) -> ToolRequests:
+    arguments = {"parts": parts, "units": units}
+    return ToolRequests((ToolRequest("get_time_in_range", arguments),))
+
+
+def together(*requests: ToolRequests) -> ToolRequests:
+    return ToolRequests(tuple(r for each in requests for r in each.requests))
 
 
 async def create_dataset(

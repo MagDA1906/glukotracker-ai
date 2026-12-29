@@ -1,6 +1,7 @@
+import logging
 import os
 import secrets
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 from datetime import datetime, tzinfo
 from typing import Self
 
@@ -116,3 +117,17 @@ def use_now(monkeypatch: pytest.MonkeyPatch) -> UseNow:
         monkeypatch.setattr("app.services.assistant.service.datetime", FixedDatetime)
 
     return use
+
+
+@pytest.fixture
+def logged(
+    caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+) -> Callable[[], str]:
+    """Everything logged or printed so far, in the most detailed mode."""
+    caplog.set_level(logging.DEBUG)
+
+    def read() -> str:
+        output = capfd.readouterr()
+        return caplog.text + output.out + output.err
+
+    return read

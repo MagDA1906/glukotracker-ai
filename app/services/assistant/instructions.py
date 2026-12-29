@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from app.services.analytics.data_range import DataRange
 from app.services.assistant.questions import QuestionScope
 from app.services.assistant.tools import describe_data_range
+from app.services.assistant.values import QuestionValues
 
 # Instructions to a model, not a guarantee: the backend must not rely on them.
 INSTRUCTIONS = """\
@@ -21,13 +22,16 @@ times.
 
 For all other questions:
 
-- Use the tools for every number and for the period the data covers. Call the \
-tool even if the answer seems known already.
+- Decide from the words of the question what to calculate, and request exactly that \
+with the tools: nothing the question does not ask for, and nothing left out. If two \
+tools are needed, request both in one step. Never answer without a result, even if \
+the answer seems known already.
+- Give only the values that you requested, although the results have more.
 - Never calculate, add or subtract, and never work out dates yourself. Give \
 numbers and times as the tools return them.
 - The periods and the limits of the target range are already taken from the question \
-and are given below. The tools use exactly these and take no arguments. Without a \
-period in the question it is all_data.
+and are given below. The tools use exactly these, and you cannot name others. Without \
+a period in the question it is all_data.
 - If there are several periods, one call gives all of them. The later ones have the \
 difference in compared_with. Give the value of each period and this difference as it \
 is. Differences between percentages are in percentage points. There are none between \
@@ -48,10 +52,8 @@ they are not whole days. Name them that way, for example: the last 7 days until 
 - If the note in a result says that the period has not finished yet, say so.
 - Say so when there is no data or not enough data (insufficient_data), or \
 when the data covers only part of the period (low_coverage).
-- If no tool can answer the question, say that it is not supported. Do not guess.
 - Describe the data only. Do not diagnose and do not advise on treatment or \
-doses: refer the user to a doctor.
-- Decline questions that are not about this data."""
+doses: refer the user to a doctor."""
 
 
 def build_instructions(
@@ -75,9 +77,26 @@ def build_instructions(
         f"Data range: {context}\n"
         f"Periods of the question: {periods}\n"
         f"Target range: {limits.lower_bound} to {limits.upper_bound} mmol/L\n"
+        f"Values of the question: {_describe_values(scope.asked)}\n"
         # Without this the model answered some English questions in Russian or French.
         "Language of the question and of the answer:"
         f" {'Russian' if russian else 'English'}"
+    )
+
+
+def _describe_values(asked: QuestionValues) -> str:
+    """Tell the summary, but leave the choice to the model if the question names it."""
+    if asked.general:
+        return f"it names no value. Request exactly this summary: {asked.values}."
+    return "it names what it asks for."
+
+
+def build_request_for_tools() -> str:
+    """Ask for tools, because the answer was written without having run one."""
+    return (
+        "You answered without a result, so nothing of this can be used. Request with"
+        " the tools exactly what the question asks for, and answer it only after you"
+        " have the results. Do not mention this correction."
     )
 
 

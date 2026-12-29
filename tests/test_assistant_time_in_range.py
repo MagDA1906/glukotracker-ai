@@ -8,15 +8,17 @@ from httpx import AsyncClient
 from app.llm.provider import (
     SystemMessage,
     TextAnswer,
-    ToolRequest,
-    ToolRequests,
     ToolResultMessage,
     UserMessage,
 )
 from tests.assistant import (
+    DATA_RANGE,
     ask,
     create_dataset,
     measured,
+    statistics,
+    time_in_range,
+    together,
     without_bounds,
 )
 from tests.llm import ScriptedProvider, UseNow, UseProvider
@@ -27,8 +29,10 @@ ELEVEN = "2026-12-15T11:00:00+00:00"
 DEFAULT_LIMITS = {"lower_bound": 3.9, "upper_bound": 10.0}
 
 
-# Without arguments: periods and limits are those of the question.
-TIME_IN_RANGE = ToolRequests((ToolRequest("get_time_in_range", {}),))
+# What a question such as "Was I in range?" asks for.
+TIME_IN_RANGE = time_in_range(["in_range"], ["percentage"])
+CHOICE = {"parts": ["in_range"], "units": ["percentage"]}
+OUT_OF_RANGE = time_in_range(["below_range", "above_range"], ["duration"])
 
 
 def on(day: int, *measurements: tuple[str, str]) -> list[dict[str, str]]:
@@ -100,6 +104,7 @@ async def test_time_in_range_has_percentages_and_durations(
             "arguments": {
                 "period": "last_hours",
                 "n": 1,
+                **CHOICE,
                 **DEFAULT_LIMITS,
                 **bounds,
             },
@@ -236,13 +241,13 @@ async def test_day_on_which_clocks_change_has_its_real_length(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("question", "applied", "in_range"),
+    ("question", "part", "applied", "in_range"),
     [
         # 3.9 and 10.0 themselves are in range.
-        ("How long was I in range", (3.9, 10.0), "30 min"),
-        ("How long was I below 3.95", (3.95, 10.0), "20 min"),
-        ("How long was I above 10.01", (3.9, 10.01), "40 min"),
-        ("How long was I between 3.89 and 11", (3.89, 11.0), "50 min"),
+        ("How long was I in range", "in_range", (3.9, 10.0), "30 min"),
+        ("How long was I below 3.95", "below_range", (3.95, 10.0), "20 min"),
+        ("How long was I above 10.01", "above_range", (3.9, 10.01), "40 min"),
+        ("How long was I between 3.89 and 11", "in_range", (3.89, 11.0), "50 min"),
     ],
     ids=["default", "lower", "upper", "both"],
 )
@@ -251,6 +256,7 @@ async def test_each_limit_has_its_own_default_and_is_compared_exactly(
     use_provider: UseProvider,
     use_now: UseNow,
     question: str,
+    part: str,
     applied: tuple[float, float],
     in_range: str,
 ):
@@ -260,7 +266,9 @@ async def test_each_limit_has_its_own_default_and_is_compared_exactly(
     dataset_id = await create_dataset(
         client, on(15, *zip(times, values, strict=True), ("10:50", "20.0"))
     )
-    use_provider(ScriptedProvider(TIME_IN_RANGE, TextAnswer("Done")))
+    use_provider(
+        ScriptedProvider(time_in_range([part], ["duration"]), TextAnswer("Done"))
+    )
 
     response = await ask(client, dataset_id, question=f"{question} in the last hour?")
 
@@ -333,6 +341,7 @@ async def test_period_without_any_duration_is_insufficient_data(
             "name": "get_time_in_range",
             "arguments": {
                 "period": period,
+                **CHOICE,
                 **DEFAULT_LIMITS,
                 "start": bound,
                 "end": bound,
@@ -355,11 +364,11 @@ async def test_model_is_told_how_to_use_time_in_range(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(TextAnswer("Done")))
+    provider = use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("Done")))
 
     await ask(client, dataset_id)
 
-    [(messages, tools)] = provider.calls
+    messages, tools = provider.calls[0]
     [tool] = [tool for tool in tools if tool.name == "get_time_in_range"]
     assert "only some of the time in a period" in tool.description
     assert "report_unsupported_filter" in tool.description
@@ -452,10 +461,17 @@ async def test_time_in_range_is_not_compared_with_statistics(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, [*FIRST, *SECOND])
-    statistics = ToolRequests((ToolRequest("get_statistics", {}),))
-    use_provider(ScriptedProvider(statistics, TIME_IN_RANGE, TextAnswer("Done")))
+    use_provider(
+        ScriptedProvider(
+            together(statistics("mean"), TIME_IN_RANGE), TextAnswer("Done")
+        )
+    )
 
-    response = await ask(client, dataset_id, question=on_days(1, 2))
+    response = await ask(
+        client,
+        dataset_id,
+        question="My average and time in range on 1 December and on 2 December",
+    )
 
     calls = response.json()["tool_calls"]
     compared = [len(call["result"].get("compared_with", [])) for call in calls]
@@ -530,7 +546,7 @@ async def test_answer_can_repeat_everything_of_time_in_range(
     response = await ask(
         client,
         dataset_id,
-        question="Compare 2 December, 3 December and the last 36 hours",
+        question="Time in range on 2 December, 3 December and in the last 36 hours",
     )
 
     assert response.status_code == 200
@@ -576,7 +592,7 @@ async def test_calculated_share_or_duration_is_corrected_once_and_never_returned
         ],
     )
     provider = use_provider(
-        ScriptedProvider(TIME_IN_RANGE, TextAnswer(answer), TextAnswer(answer))
+        ScriptedProvider(OUT_OF_RANGE, TextAnswer(answer), TextAnswer(answer))
     )
 
     response = await ask(

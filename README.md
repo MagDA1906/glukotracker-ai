@@ -66,7 +66,7 @@ Requires Python 3.12+ and Docker with Compose.
 
    An answer can take a minute or longer, depending on the machine.
 
-   Questions can be in Russian or English. If the backend does not understand every word of a question, it gives no values and asks for another wording, because they could be for the wrong period. The [architecture overview](docs/architecture/overview.md#reading-the-question) describes the wordings.
+   Questions can be in Russian or English. If the backend does not understand every word of a question, it gives no values and asks for another wording, because they could be for the wrong period. If it is not clear which value is meant, it asks back. The [architecture overview](docs/architecture/overview.md#reading-the-question) describes the wordings.
 
 Optional settings, from the environment or `.env`:
 

@@ -13,3 +13,10 @@ class OwnNumbersError(LLMError):
 
     message = "Language model gave no usable answer"
     stage = "numbers"
+
+
+class NoResultError(LLMError):
+    """The model answered without having run a tool."""
+
+    message = "Language model gave no usable answer"
+    stage = "tools"

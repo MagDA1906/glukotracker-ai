@@ -1,6 +1,6 @@
 # Read periods from the question and answer only if every word is understood
 
-The backend reads the periods and the limits of the **Target Range** from the question, with a closed vocabulary of Russian and English wordings. The model chooses only what to calculate; its tools take no arguments. If any word of the question is unknown, or known words do not fit together, the backend gives no numbers and asks the **User** to put the question differently. This replaces the part of [ADR 0003](0003-llm-sees-only-aggregates.md) in which the model names the period.
+The backend reads the periods and the limits of the **Target Range** from the question, with a closed vocabulary of Russian and English wordings. The model chooses only what to calculate; its tools take neither periods nor limits. If any word of the question is unknown, or known words do not fit together, the backend gives no numbers and asks the **User** to put the question differently. This replaces the part of [ADR 0003](0003-llm-sees-only-aggregates.md) in which the model names the period.
 
 We chose this because a wrong period gives a plausible answer that nobody notices. In a benchmark of 100 questions, `qwen3.5:9b` read "с начала месяца" as all data or the whole year in 6 of 10 runs. All numbers in those answers were real, so checking the numbers could not help.
 

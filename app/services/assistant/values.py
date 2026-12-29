@@ -56,6 +56,21 @@ class Values:
     def __bool__(self) -> bool:
         return bool(self.statistics or self.time_in_range or self.data_range)
 
+    def __str__(self) -> str:
+        """Name them as the tools do, always in the same order."""
+        return ", ".join(
+            [
+                *(value for value in Statistic if value in self.statistics),
+                *(
+                    f"{part} as {unit}"
+                    for part in RangePart
+                    for unit in RangeUnit
+                    if (part, unit) in self.time_in_range
+                ),
+                *(["the Data Range"] if self.data_range else []),
+            ]
+        )
+
     @classmethod
     def of_time_in_range(
         cls, parts: Iterable[RangePart], units: Iterable[RangeUnit]
