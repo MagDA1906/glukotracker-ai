@@ -11,6 +11,7 @@ from app.services.assistant.questions import (
     read_question,
 )
 from app.services.assistant.values import Unclear
+from app.services.assistant.vocabulary import WORDS
 
 ALL_DATA = {"period": "all_data"}
 
@@ -53,6 +54,7 @@ COUNT, DATA_RANGE = {"measurement_count"}, {"data range"}
 IN_PERCENTAGE, IN_DURATION = {"in_range percentage"}, {"in_range duration"}
 BELOW_PERCENTAGE, BELOW_DURATION = {"below_range percentage"}, {"below_range duration"}
 ABOVE_PERCENTAGE, ABOVE_DURATION = {"above_range percentage"}, {"above_range duration"}
+OUTSIDE_PERCENTAGE = BELOW_PERCENTAGE | ABOVE_PERCENTAGE
 # Of a question that names no value.
 SUMMARY = MEAN | MINIMUM | MAXIMUM | IN_PERCENTAGE | BELOW_PERCENTAGE | ABOVE_PERCENTAGE
 SHORT_SUMMARY = MEAN | IN_PERCENTAGE
@@ -140,7 +142,7 @@ BENCHMARK = [
 
 
 @pytest.mark.parametrize(("question", "periods", "values"), BENCHMARK)
-def test_periods_of_the_benchmark_are_read(
+def test_questions_of_the_benchmark_are_read(
     question: str, periods: list[dict[str, Any]], values: set[str]
 ):
     assert periods_of(question) == periods
@@ -242,7 +244,9 @@ def test_periods_of_the_benchmark_are_read(
         ("Средний сахар 30 февраля", [dates("02-30", "02-30")], MEAN),
     ],
 )
-def test_period_is_read(question: str, periods: list[dict[str, Any]], values: set[str]):
+def test_period_and_values_are_read(
+    question: str, periods: list[dict[str, Any]], values: set[str]
+):
     assert periods_of(question) == periods
     assert values_of(question) == values
 
@@ -317,7 +321,7 @@ def test_period_is_read(question: str, periods: list[dict[str, Any]], values: se
         ),
     ],
 )
-def test_all_periods_are_read_in_their_order(
+def test_all_periods_are_read_in_their_order_with_the_values(
     question: str, periods: list[dict[str, Any]], values: set[str]
 ):
     assert periods_of(question) == periods
@@ -543,6 +547,8 @@ def test_limits_that_are_not_in_order_are_an_error(question: str):
             "Сколько времени я был вне диапазона?",
             ABOVE_DURATION | BELOW_DURATION,
         ),
+        ("Time below 4, in range and above 10", IN_PERCENTAGE | OUTSIDE_PERCENTAGE),
+        ("Сколько часов ниже 4 и сколько выше 10?", ABOVE_DURATION | BELOW_DURATION),
         # The limits belong to the part before them.
         ("Сколько времени я был выше диапазона от 4 до 8?", ABOVE_DURATION),
         (
@@ -573,7 +579,17 @@ def test_limits_that_are_not_in_order_are_an_error(question: str):
         ("How high did it get yesterday?", MAXIMUM),
         ("How many glucose readings do I have this week?", COUNT),
         ("Сколько у меня измерений за этот год?", COUNT),
+        ("Сколько вчера было измерений?", COUNT),
         ("When was my last measurement?", DATA_RANGE),
+        ("Когда было моё последнее измерение?", DATA_RANGE),
+        # Two of them behind one word.
+        ("How high and how low did my glucose go yesterday?", MINIMUM | MAXIMUM),
+        ("How low and high did it get yesterday?", MINIMUM | MAXIMUM),
+        ("Самый высокий и низкий сахар вчера", MINIMUM | MAXIMUM),
+        ("Самый низкий и самый высокий сахар вчера", MINIMUM | MAXIMUM),
+        ("How long was I above target yesterday?", ABOVE_DURATION),
+        ("What percentage was I above and below range in May?", OUTSIDE_PERCENTAGE),
+        ("Does October or November have a higher mean?", MEAN),
         ("Average of my measurements in November", MEAN),
         ("What are my values?", SUMMARY),
         ("Is there any data for November?", SUMMARY),
@@ -581,6 +597,18 @@ def test_limits_that_are_not_in_order_are_an_error(question: str):
 )
 def test_values_are_read(question: str, values: set[str]):
     assert values_of(question) == values
+
+
+# "to" is only understood between periods.
+NEUTRAL = """
+    a an and any are at be been did do does for get give go got had has have hello
+    hi i i'm i've in is it many me mmol mmol/l much my of on or please show spend
+    spent tell thank thanks the there to was were what which with you а был была
+    были было дай дайте есть здравствуйте и или какая какие каким какими каков
+    какова какое какой какую ли ммоль ммоль/л мне мое моего моей мои мой моя мы
+    насколько находилась находился пожалуйста покажи покажите привет провел провела
+    самая самое самую самый скажи скажите сколько спасибо я
+"""
 
 
 @pytest.mark.parametrize(
@@ -621,6 +649,14 @@ def test_values_are_read(question: str, values: set[str]):
                 "Was my highest average in October or in November?",
                 "How many measurements were above 10?",
                 "Сколько измерений было выше 10?",
+                # Not every unit for every part.
+                "What percent in range and how many hours below range yesterday?",
+                "Сколько часов я был ниже диапазона и какой процент выше диапазона?",
+                "Время вне диапазона ниже 4 вчера",
+                "Time in range for the time above 10",
+                # In general and one value.
+                "Какой был сахар и время в диапазоне вчера?",
+                "How was my glucose yesterday and how long was I in range?",
             ],
         ),
         (
@@ -630,6 +666,23 @@ def test_values_are_read(question: str, values: set[str]):
                 "Был ли сахар высоким?",
                 "How high was my sugar?",
                 "Was I above in November?",
+                "Was I within in November?",
+                "Was I above average yesterday?",
+                "Is my average high?",
+                # Next to a value that is named, it would be left out unnoticed.
+                "Average, high and low yesterday",
+                "How long was I in range and how long above?",
+                "Time in range, time below and time above in November",
+                "What percentage was I low, in range and high?",
+                "Сколько времени я был в целевом диапазоне и сколько вне?",
+                "Сколько времени сахар был высоким и сколько в диапазоне?",
+                "How often was I low, and how often above 10?",
+                "Время в диапазоне, выше и ниже за вчера",
+                "Время в диапазоне и ниже в октябре и в ноябре",
+                "Средний сахар, время в диапазоне и ниже за вчера",
+                # One limit for both sides.
+                "How long was I above or below 8?",
+                "How long was I below or above 8?",
             ],
         ),
         (
@@ -639,6 +692,10 @@ def test_values_are_read(question: str, values: set[str]):
                 "How did my average change in November?",
                 "Как изменился сахар в ноябре?",
                 "Сравни мой сахар в ноябре",
+                # Also with several values.
+                "How did my average and maximum change in November?",
+                "Как изменилось время вне диапазона в ноябре?",
+                "Was my time out of range better in November?",
             ],
         ),
         (
@@ -648,10 +705,24 @@ def test_values_are_read(question: str, values: set[str]):
                 "What was my last measurement?",
                 "How many were above 10?",
                 "Сколько данных у меня в ноябре?",
+                "Is there less data in November than in October?",
                 "Does my data cover November?",
                 # Time in Range is a share of the time.
                 "Процент измерений выше 10",
                 "What share of my measurements was in range?",
+                "Какие измерения были выше 10 вчера?",
+                "Which readings were above 10?",
+                "Which values were above 10?",
+                "When was my last measurement and what was it?",
+            ],
+        ),
+        (
+            Unclear.MOMENT,
+            [
+                "When was my glucose above 10 yesterday?",
+                "When was my highest glucose yesterday?",
+                "What time was my highest glucose yesterday?",
+                "Когда был самый высокий сахар вчера?",
             ],
         ),
         (
@@ -678,3 +749,19 @@ def test_values_that_are_not_clear_are_not_guessed(
         found[question] = error.value.unclear
 
     assert found == dict.fromkeys(questions, unclear)
+
+
+def test_every_known_word_has_a_meaning_for_the_values_or_is_listed_here():
+    """A word that hints at a value must not be ignored only because it is new."""
+    without_meaning = set()
+    for word in WORDS:
+        try:
+            read_question(word)
+        except UnclearValuesError as error:
+            if error.unclear is Unclear.NOTHING:
+                without_meaning.add(word)
+        except NotUnderstoodError:
+            # "to" alone.
+            without_meaning.add(word)
+
+    assert without_meaning == set(NEUTRAL.split())

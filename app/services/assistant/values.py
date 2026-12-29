@@ -95,6 +95,8 @@ class QuestionValues:
     values: Values
     # The question names none, so these are the fixed summary.
     general: bool = False
+    # It names a part of the time without a unit, so percentages are used.
+    without_unit: bool = False
 
 
 class Unclear(Enum):
@@ -106,13 +108,15 @@ class Unclear(Enum):
     RANGE = "range"
     # The time above 8, or whether the average is above 8?
     TOGETHER = "together"
-    # High on average, at most or most of the time?
+    # High on average, at most or most of the time? Above or outside what?
     LEVEL = "level"
     COMPARISON = "comparison"
     # Single measurements, or how many there are?
     MEASUREMENTS = "measurements"
     # The Data Range is that of the whole Dataset.
     DATA_RANGE = "data range"
+    # When it happened is not calculated.
+    MOMENT = "moment"
     NOTHING = "nothing"
 
 
@@ -124,7 +128,8 @@ BELOW_MARK = "<below>"
 
 _AND = r"(?:and|or|и|или)"
 _TARGET_RANGE = (
-    r"(?:(?: (?:the|my|a|моего))*(?: (?:target|целев\w+))? (?:range|диапазон\w*)"
+    r"(?:(?: (?:the|my|a|моего))*"
+    r" (?:(?:target|целев\w+)(?: (?:range|диапазон\w*))?|range|диапазон\w*)"
     rf"(?: of)?(?:[ (,]*{BETWEEN_MARK})?|[ (]*{BETWEEN_MARK})"
 )
 _ABOVE = r"(?:above|higher than|more than|выше|больше|более)"
@@ -133,7 +138,7 @@ _IN = r"(?:with)?in"
 # After "above" in "above and below the range".
 _LISTED = rf"(?=(?:(?:,? {_AND}|,) (?:{_ABOVE}|{_BELOW}|{_IN}))+{_TARGET_RANGE})"
 _SUBJECT = (
-    r"glucose|sugar|blood|levels?|values?|readings?|data(?:set)?|сахар\w*"
+    r"glucose|sugar|blood|levels?|values?|data(?:set)?|сахар\w*"
     r"|глюкоз\w+|уров\w+|значени\w+|показател\w+|данны\w+|крови"
 )
 
@@ -146,17 +151,19 @@ _WORDINGS = {
         r"|когда (?:начинаются|начались|заканчиваются|закончились)"
         r"(?: мои)? (?:данные|измерения)"
         r"|when (?:was|is) (?:the |my )?(?:first|last|latest) measurement"
+        r"|когда было(?: мое)? (?:перво|последн)(?:е|ее) измерение"
     ),
+    "moment": (r"when (?:was|is|were|are)|what time|когда (?:был|была|было|были)"),
     "count": (
         r"(?:how many|number of|сколько)"
-        r"(?: (?:glucose|sugar|blood|my|the|у|меня|было|были|есть))*"
+        rf"(?: (?:glucose|sugar|blood|my|the|у|меня|было|были|есть|{PERIOD_MARK}))*"
         r" (?:measurements?|readings?|values|измерени\w+|значени\w+)"
     ),
     "outside": rf"(?:out of|outside(?: of)?|вне|за пределами){_TARGET_RANGE}",
     "above": rf"{_ABOVE}(?:{_TARGET_RANGE}|{_LISTED})|{ABOVE_MARK}",
     "below": rf"{_BELOW}(?:{_TARGET_RANGE}|{_LISTED})|{BELOW_MARK}",
     "in": (
-        rf"{_IN}(?:{_TARGET_RANGE}|(?: (?:the|my))? target|{_LISTED})"
+        rf"{_IN}(?:{_TARGET_RANGE}|{_LISTED})"
         rf"|в(?: моем)?(?: целевом)? диапазоне(?:[ (,]*{BETWEEN_MARK})?"
         rf"|(?:range(?: of)?|диапазон\w*)[ (]*{BETWEEN_MARK}|{BETWEEN_MARK}"
     ),
@@ -183,6 +190,10 @@ _WORDINGS = {
     "time": r"time|врем\w+",
     "on_average": r"on average|в среднем",
     "mean": r"average|mean|средн\w+",
+    "extremes": (
+        r"how (?:low and (?:how )?high|high and (?:how )?low)(?= did\b.* (?:go|get)\b)"
+        r"|сам\w+ (?:низк\w+ и (?:сам\w+ )?высок\w+|высок\w+ и (?:сам\w+ )?низк\w+)"
+    ),
     "minimum": (
         r"minimum|min|lowest|минимум|минимальн\w+|сам\w+ низк\w+"
         r"|how low(?= did\b.* (?:go|get)\b)"
@@ -192,18 +203,28 @@ _WORDINGS = {
         r"|how high(?= did\b.* (?:go|get)\b)"
     ),
     "range": r"range|target|диапазон\w*|целев\w+",
-    "comparison": (
-        r"compar\w+|higher|lower|more|less|better|worse|difference|than|vs|versus"
-        r"|chang\w+|сравн\w+|выше|ниже|больше|меньше|чаще|реже|лучше|хуже|чем"
-        r"|разниц\w|отличается|(?:из)?мен(?:ял|ил)\w+"
-    ),
-    "level": r"high|low|above|below|under|высок\w+|низк\w+",
     "single": (
         r"(?:first|last|latest) measurement|(?:перво|последн)(?:е|ее) измерение"
-        r"|(?:how much|сколько)(?: my| у меня)? (?:data|данных)|how many|number of"
+        r"|(?:how much|less|more|сколько|меньше|больше)(?: my| у меня)?"
+        r" (?:data|данных)|how many|number of"
+    ),
+    "comparison": (
+        r"compar\w+|difference|than|vs|versus|сравн\w+|чем|разниц\w|отличается"
+    ),
+    "change": (
+        r"higher|lower|more|less|better|worse|chang\w+|выше|ниже|больше|меньше|чаще"
+        r"|реже|лучше|хуже|(?:из)?мен(?:ял|ил)\w+"
+    ),
+    "level": (
+        r"high|low|above|below|under|within|out of|outside|высок\w+|низк\w+|вне"
+        r"|за пределами"
     ),
     "coverage": r"cover\w*",
-    "measurements": r"measurements?|измерени\w+",
+    "measurements": (
+        r"measurements?|readings?|измерени\w+"
+        r"|(?:which|what|какие) (?:values|levels|значения|показатели)"
+    ),
+    "it": r"what (?:was|is) it",
     "subject": _SUBJECT,
     "period": PERIOD_MARK,
 }
@@ -212,8 +233,19 @@ _WORDING = re.compile(
     re.IGNORECASE,
 )
 # "What does it mean?" is not about the mean.
-_ASKS_MEANING = re.compile(r"\b(?:do|does)\b.*\bmean\W*$", re.IGNORECASE)
+_ASKS_MEANING = re.compile(r"\bwhat (?:do|does)\b.*\bmean\W*$", re.IGNORECASE)
 _CONNECTOR = re.compile(rf"[,;.?!]|(?<!\w)(?:{_AND}|а)(?!\w)", re.IGNORECASE)
+
+# "And how long above", after a part of the time that is named in full.
+_LISTED_SIDE = re.compile(
+    rf"(?:[,;.?!]|(?<!\w){_AND})(?: (?:time|how|long|often|сколько|времени|время))*"
+    r" (?:выше|ниже)$",
+    re.IGNORECASE,
+)
+# "My glucose and time in range": in general, and one value.
+_GENERAL_AND = re.compile(
+    rf"(?: {PERIOD_MARK})*,? (?:and|и) (?!{PERIOD_MARK})", re.IGNORECASE
+)
 
 _PARTS = {
     "in": {RangePart.IN_RANGE},
@@ -223,13 +255,20 @@ _PARTS = {
     "outside": {RangePart.BELOW_RANGE, RangePart.ABOVE_RANGE},
 }
 _STATISTICS = {
-    "mean": Statistic.MEAN,
-    "on_average": Statistic.MEAN,
-    "minimum": Statistic.MINIMUM,
-    "maximum": Statistic.MAXIMUM,
-    "count": Statistic.MEASUREMENT_COUNT,
+    "mean": {Statistic.MEAN},
+    "on_average": {Statistic.MEAN},
+    "minimum": {Statistic.MINIMUM},
+    "maximum": {Statistic.MAXIMUM},
+    "extremes": {Statistic.MINIMUM, Statistic.MAXIMUM},
+    "count": {Statistic.MEASUREMENT_COUNT},
 }
-_SHARES = {"in_percent", "percentage", "duration", "how_long", "time", "tir"}
+_UNITS = {
+    "in_percent": RangeUnit.PERCENTAGE,
+    "percentage": RangeUnit.PERCENTAGE,
+    "duration": RangeUnit.DURATION,
+    "how_long": RangeUnit.DURATION,
+}
+_SHARES = {*_UNITS, "time", "tir"}
 # What has to be joined by "and" with a wording of another kind.
 _KINDS = {
     "data_range": "data range",
@@ -237,11 +276,17 @@ _KINDS = {
     "on_average": "mean",
     "minimum": "extreme",
     "maximum": "extreme",
+    "extremes": "extreme",
     "count": "count",
-    **dict.fromkeys(
-        ("in_percent", "percentage", "duration", "how_long", *_PARTS), "time in range"
-    ),
+    **dict.fromkeys((*_UNITS, *_PARTS), "time in range"),
 }
+
+
+@dataclass(frozen=True)
+class _Mention:
+    name: str
+    start: int
+    end: int
 
 
 def read_values(
@@ -251,45 +296,54 @@ def read_values(
 
     Its words have to be known already. all_data tells that it names no other period.
     """
-    found = [
-        (match.lastgroup or "", match.start(), match.end())
+    mentions = [
+        _Mention(match.lastgroup or "", match.start(), match.end())
         for match in _WORDING.finditer(text)
     ]
-    names = {name for name, _, _ in found}
-    statistics = {_STATISTICS[name] for name in names & _STATISTICS.keys()}
+    names = {mention.name for mention in mentions}
+    statistics = {s for name in names & _STATISTICS.keys() for s in _STATISTICS[name]}
     parts = {part for name in names & _PARTS.keys() for part in _PARTS[name]}
 
     if _ASKS_MEANING.search(text):
         return Unclear.NOTHING
-    if names & {"single", "share_of_measurements"} or (
-        "coverage" in names and "data_range" not in names
+    if (
+        names & {"single", "share_of_measurements"}
+        or ("coverage" in names and "data_range" not in names)
+        or ("measurements" in names and not statistics)
+        or {"data_range", "it"} <= names
     ):
         return Unclear.MEASUREMENTS
+    if "moment" in names:
+        return Unclear.MOMENT
     if "data_range" in names and not all_data:
         return Unclear.DATA_RANGE
     if "range" in names:
         return Unclear.RANGE
     if names & _SHARES and not parts:
         return Unclear.SHARE
+    # Whatever else is named: it would be left out without a word.
+    if "level" in names or (parts and _names_side_alone(text, mentions)):
+        return Unclear.LEVEL
+    if "change" in names and period_count == 1:
+        return Unclear.COMPARISON
     if (
         (statistics and parts and not names & _SHARES)
         or ("on_average" in names and parts)
-        or not _are_joined(text, found)
+        or not _are_joined(text, mentions)
+        or _have_own_units(mentions)
+        or _is_general_and_named(text, mentions)
     ):
         return Unclear.TOGETHER
 
+    units = _read_units(names)
     values = Values(
         frozenset(statistics), data_range="data_range" in names
-    ) | Values.of_time_in_range(parts, _read_units(names))
+    ) | Values.of_time_in_range(parts, units or {RangeUnit.PERCENTAGE})
     if "comparison" in names and period_count == 1 and len(statistics | parts) < 2:
         return Unclear.COMPARISON
     if values:
-        return QuestionValues(values)
-    if "level" in names:
-        return Unclear.LEVEL
-    if "measurements" in names:
-        return Unclear.MEASUREMENTS
-    if names.isdisjoint({"subject", "comparison", "period"}):
+        return QuestionValues(values, without_unit=bool(parts) and not units)
+    if names.isdisjoint({"subject", "comparison", "change", "period"}):
         return Unclear.NOTHING
 
     return QuestionValues(
@@ -298,25 +352,70 @@ def read_values(
     )
 
 
-def _are_joined(text: str, found: list[tuple[str, int, int]]) -> bool:
+def _are_joined(text: str, mentions: list[_Mention]) -> bool:
     """Tell whether values of different kinds are listed, as in "average and maximum".
 
     Otherwise one can say something about the other: "is my average above 8", "my
     average time in range", "my highest average".
     """
-    named = [mention for mention in found if mention[0] in _KINDS]
+    named = [mention for mention in mentions if mention.name in _KINDS]
+    different = [
+        (first, second)
+        for first, second in pairwise(named)
+        if _KINDS[first.name] != _KINDS[second.name]
+    ]
+    # Also "outside the range below 4", which is only one part of the time.
+    parts = [mention for mention in mentions if mention.name in _PARTS]
+    different += [
+        (first, second)
+        for first, second in pairwise(parts)
+        if first.name != second.name
+    ]
     return all(
-        _KINDS[first] == _KINDS[second] or _CONNECTOR.search(text, end, start)
-        for (first, _, end), (second, start, _) in pairwise(named)
+        _CONNECTOR.search(text, first.end, second.start) for first, second in different
     )
 
 
-def _read_units(names: set[str]) -> set[RangeUnit]:
-    units = set()
-    if names & {"in_percent", "percentage"}:
-        units.add(RangeUnit.PERCENTAGE)
-    # "How long, in percent" asks only for a percentage.
-    if "duration" in names or ("how_long" in names and "in_percent" not in names):
-        units.add(RangeUnit.DURATION)
+def _names_side_alone(text: str, mentions: list[_Mention]) -> bool:
+    """Tell whether «ниже» in «в диапазоне и ниже» could be more than a comparison."""
+    return any(
+        mention.name == "change" and _LISTED_SIDE.search(text[: mention.end])
+        for mention in mentions
+    )
 
-    return units or {RangeUnit.PERCENTAGE}
+
+def _have_own_units(mentions: list[_Mention]) -> bool:
+    """Tell whether parts can have different units: "percent in and hours below"."""
+    units = [i for i, mention in enumerate(mentions) if mention.name in _UNITS]
+    parts = [i for i, mention in enumerate(mentions) if mention.name in _PARTS]
+    return (
+        len({mentions[i].name for i in parts}) > 1
+        and len({_UNITS[mentions[i].name] for i in units}) > 1
+        and any(units[0] < i < units[-1] for i in parts)
+    )
+
+
+def _is_general_and_named(text: str, mentions: list[_Mention]) -> bool:
+    """Tell whether glucose is asked about in general next to a value."""
+    for index, mention in enumerate(mentions):
+        joined = _GENERAL_AND.match(text, mention.end)
+        if mention.name != "subject" or joined is None:
+            continue
+
+        before = [
+            other
+            for other in mentions[:index]
+            if other.name in _KINDS
+            and not _CONNECTOR.search(text, other.end, mention.start)
+        ]
+        after = [other for other in mentions[index:] if other.start >= joined.end()]
+        if not before and any(other.name in _KINDS for other in after):
+            return True
+
+    return False
+
+
+def _read_units(names: set[str]) -> set[RangeUnit]:
+    # "How long, in percent" asks only for a percentage.
+    named = names - {"how_long"} if "in_percent" in names else names
+    return {_UNITS[name] for name in named & _UNITS.keys()}

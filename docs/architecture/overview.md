@@ -151,7 +151,7 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 ### Request and Response
 
 - The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
-- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty only if the question was declined or asked back; an answer always has a result. Results of tools that ran are left out if they do not belong to the question, see [Unsupported Filters](#unsupported-filters).
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty only if the question was declined or asked back; an answer always comes after a tool ran. Results of tools that ran are left out if they do not belong to the question, see [Unsupported Filters](#unsupported-filters).
 - Each request is independent. Questions and answers are not stored.
 
 ### Structure
@@ -258,12 +258,13 @@ The model must not calculate, but with only two values it often subtracted them 
 The model decides from the words of the question which values to request. The backend reads the same from the question (see [Values](#values)) and compares the two before anything runs (`validate_requests` in `app/services/assistant/tools.py`):
 
 - The first tools that run must together choose exactly the values of the question. If one is missing or not asked for, none of the requests runs, and the model gets an error that names it. Later requests of the same question can repeat values but not choose others.
-- For a general question the model is told the summary. For any other it is only told that the question names its values, so the choice is its own.
+- Reading a period only needs its words, so no model takes part in it ([ADR 0004](../adr/0004-read-periods-from-the-question.md)). Choosing what to calculate is the work of the model, and the comparison makes sure that a wrong choice is never answered.
+- For a general question the model is told the summary. For any other it is only told that the question names its values, so the choice is its own. If it names a part of the time without a unit, the model is told to use percentages: this is a rule of the backend, which the words cannot tell it. In a trial it otherwise asked for both units.
 - Text without any tool result is not an answer. The model is asked once to request tools; this is the same single correction as for [numbers](#numbers-in-an-answer).
 
 ### Reading the Question
 
-The backend reads the periods, the limits of the **Target Range** and the [values](#values) from the question (`app/services/assistant/questions.py`) before the model is contacted. The wordings it knows, in Russian and English, are in `app/services/assistant/vocabulary.py`.
+The backend reads the periods, the limits of the **Target Range** and the [values](#values) from the question (`app/services/assistant/questions.py`) before the model is contacted. The wordings it knows, in Russian and English, are in `app/services/assistant/vocabulary.py`, and what they say about values is in `app/services/assistant/values.py`.
 
 - The vocabulary is closed. Every word must belong to a period, to a limit or to the known words. Otherwise the question is not answered: an unknown word can change the period, such as "since", "until", "the first week of" or "except".
 - A question in which every word is understood and none names a period is about all data.
@@ -274,14 +275,14 @@ The backend reads the periods, the limits of the **Target Range** and the [value
 - Limits are read from wordings such as "above 8", "ниже 4,5" and "between 4 and 8 mmol/L". Each has its own default, 3.9 and 10.0 mmol/L. Numbers with more than two digits before the decimals, such as 180, are not understood: they are probably in mg/dL.
 - If the question is not understood, the period does not exist or has not begun, or the lower limit is not below the upper one, the backend answers itself (`app/services/assistant/replies.py`), in Russian or English, with `200` and an empty `tool_calls`. It names the first parts of the question that it did not understand and gives examples. No other period is used instead.
 
-This makes a wrong period unlikely but not impossible, because known words can be combined in a way nobody thought of. To add a wording, add it to the vocabulary and to `tests/unit/test_assistant_questions.py`, together with similar ones that must not be understood.
+This makes a wrong period unlikely but not impossible, because known words can be combined in a way nobody thought of. To add a wording, add it to the vocabulary, to the wordings of values if it hints at one, and to `tests/unit/test_assistant_questions.py`, together with similar ones that must not be understood.
 
 #### Values
 
 Which values a question asks for follows from its words as well (`app/services/assistant/values.py`). There are three results:
 
-- **Named**, such as "average" or "how many hours above 8". The time outside the range is below and above. "How long", "how much time" and hours ask for a duration; percent, a share, "how often" or no unit at all for a percentage.
-- **General**, if only glucose, data, a period or a comparison is named, as in "compare October and November". It gets a fixed summary: for one period the mean, the minimum, the maximum and the percentages in, below and above the range; for several the mean and the percentage in range.
+- **Named**, such as "average" or "how many hours above 8". The time outside the **Target Range** is below and above. "How long", "how much time" and hours ask for a duration; percent, a share, "how often" or no unit at all for a percentage.
+- **General**, if only glucose, data, a period or a comparison is named, as in "compare October and November". It gets a fixed summary: for one period the mean, the minimum, the maximum and the percentages in, below and above the **Target Range**; for several the mean and the percentage in it.
 - **Unclear**, if a word hints at a value without telling which. The backend then asks back itself, like for a question that is not understood: `200`, no values, an empty `tool_calls`, and the model is not contacted.
 
 | Unclear | Example |
@@ -289,13 +290,15 @@ Which values a question asks for follows from its words as well (`app/services/a
 | A percentage or a length of time of nothing | "How long in November?" |
 | A range that can be the **Target Range** or from minimum to maximum | "What was my glucose range?" |
 | Values that can say something about each other. Different kinds have to be joined by "and" or a comma, and a time next to an average has to be called one | "Was my average above 8?", "my average time in range" |
-| High or low without a limit | "Was my sugar high?" |
-| A comparison with neither two periods nor two values | "How did my sugar change in November?" |
+| High, low, above, below or outside without a limit, also next to a value that is named | "Was my sugar high?", "how long was I in range and how long above?" |
+| A change within one period, or a comparison with neither two periods nor two values | "How did my sugar change in November?" |
+| Parts of the time with different units | "What percent in range and how many hours below range?" |
+| When something happened | "When was my highest glucose?" |
 | Single measurements, a share of them or the **Coverage** | "Show my measurements", "percentage of readings above 10" |
 | The **Data Range** together with a period | "When was my first measurement in November?" |
 | Nothing at all | "Hello" |
 
-All values of a question are given for all its periods, also in "average in October and maximum in November".
+A word that hints at a value is never ignored, because it would be left out of the answer unnoticed. All values of a question are given for all its periods, also in "average in October and maximum in November".
 
 ### Periods
 

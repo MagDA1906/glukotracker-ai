@@ -89,34 +89,39 @@ async def test_values_of_the_question_are_chosen_by_the_model(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("question", "chosen", "named", "right"),
+    ("question", "period", "chosen", "named", "right"),
     [
         (
             "My average",
+            IN_NOVEMBER,
             statistics("maximum"),
             ["does not ask for: maximum.", "also asks for: mean."],
             statistics("mean"),
         ),
         (
             "My average",
+            IN_NOVEMBER,
             statistics("mean", "maximum"),
             ["does not ask for: maximum."],
             statistics("mean"),
         ),
         (
             "My average",
+            IN_NOVEMBER,
             IN_PERCENTAGE,
             ["does not ask for: in_range as percentage.", "also asks for: mean."],
             statistics("mean"),
         ),
         (
             "Lowest and highest glucose",
+            IN_NOVEMBER,
             statistics("minimum"),
             ["also asks for: maximum."],
             statistics("minimum", "maximum"),
         ),
         (
             "Какой средний сахар и время выше 8",
+            "в ноябре 2025",
             statistics("mean"),
             ["also asks for: above_range as percentage."],
             together(
@@ -126,6 +131,7 @@ async def test_values_of_the_question_are_chosen_by_the_model(
         # Another unit and another part of the time.
         (
             "How many hours was I in range",
+            IN_NOVEMBER,
             IN_PERCENTAGE,
             [
                 "does not ask for: in_range as percentage.",
@@ -135,12 +141,14 @@ async def test_values_of_the_question_are_chosen_by_the_model(
         ),
         (
             "Сколько процентов времени я был вне диапазона",
+            "в ноябре 2025",
             time_in_range(["above_range"], ["percentage"]),
             ["also asks for: below_range as percentage."],
             time_in_range(["below_range", "above_range"], ["percentage"]),
         ),
         (
             "How many measurements do I have",
+            IN_NOVEMBER,
             DATA_RANGE,
             ["does not ask for: the Data Range.", "also asks for: measurement_count."],
             statistics("measurement_count"),
@@ -151,13 +159,13 @@ async def test_choice_that_does_not_fit_the_question_never_runs(
     client: AsyncClient,
     use_provider: UseProvider,
     question: str,
+    period: str,
     chosen: ToolRequests,
     named: list[str],
     right: ToolRequests,
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(ScriptedProvider(chosen, right, DONE))
-    period = "в ноябре 2025" if question[0] > "z" else IN_NOVEMBER
 
     response = await ask(client, dataset_id, question=f"{question} {period}?")
 
@@ -258,6 +266,12 @@ async def test_general_question_gets_only_the_fixed_summary(
         ),
         # The choice is left to the model.
         ("My average in November 2025", "names what it asks for."),
+        ("How long was I in range in November 2025", "names what it asks for."),
+        # Its words cannot tell it that percentages are used then.
+        (
+            "My average and time above 8 in November 2025",
+            "names what it asks for, but no unit for the time: use percentage alone.",
+        ),
     ],
 )
 async def test_model_is_told_the_summary_but_not_the_values_of_a_question(

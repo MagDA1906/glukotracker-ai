@@ -402,7 +402,8 @@ PHRASES = [
         r"(?:data|measurements) (?:start|begin|end)",
         r"когда (?:начинаются|начались|заканчиваются|закончились)"
         r"(?: мои)? (?:данные|измерения)",
-        r"(?:when|what|how) (?:was|is|were|are)|(?:what|how)'s",
+        r"(?:when|what|how) (?:was|is|were|are)|(?:what|how)'s"
+        r"|когда (?:был|была|было|были)",
         r"(?:the |my )?(?:first|last|latest) measurement"
         r"|(?:перво|последн)(?:е|ее) измерение",
         r"on average|в среднем|in percent|в процентах|в %|as a percentage",
