@@ -146,12 +146,12 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 
 ## 7. Assistant
 
-`POST /api/v1/datasets/{dataset_id}/ask` answers a question about one Dataset in natural language. The backend reads the periods from the question and computes every number; a language model chooses the tools and explains their results. [ADR 0003](../adr/0003-llm-sees-only-aggregates.md) and [ADR 0004](../adr/0004-read-periods-from-the-question.md) explain why.
+`POST /api/v1/datasets/{dataset_id}/ask` answers a question about one Dataset in natural language. The backend reads from the question what it is about and computes every number. A language model chooses the tools and the values, and explains the results. [ADR 0003](../adr/0003-llm-sees-only-aggregates.md) and [ADR 0004](../adr/0004-read-periods-from-the-question.md) explain why.
 
 ### Request and Response
 
 - The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
-- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty if the model answered without tools. Results of tools that ran are left out if they do not belong to the question, see [Unsupported Filters](#unsupported-filters).
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty only if the question was declined or asked back; an answer always has a result. Results of tools that ran are left out if they do not belong to the question, see [Unsupported Filters](#unsupported-filters).
 - Each request is independent. Questions and answers are not stored.
 
 ### Structure
@@ -165,11 +165,12 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 | Tool | Arguments | Result |
 |---|---|---|
 | `get_dataset_data_range` | none | `first_measurement_at`, `last_measurement_at`, `measurement_count` |
-| `get_statistics` | none | For every [period](#periods) of the question: `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count`, and `compared_with` for each period after the first |
-| `get_time_in_range` | none | For every [period](#periods) of the question: percentages and durations in, below and above the **Target Range**, see [Time in Range and Coverage](#time-in-range-and-coverage) |
+| `get_statistics` | `values`: one or more of `mean`, `minimum`, `maximum`, `measurement_count` | For every [period](#periods) of the question: `start`, `end`, `first_day`, `last_day`, `timezone`, `mean`, `minimum`, `maximum`, `measurement_count`, and `compared_with` for each period after the first |
+| `get_time_in_range` | `parts`: one or more of `in_range`, `below_range`, `above_range`; `units`: `percentage`, `duration` or both | For every [period](#periods) of the question: percentages and durations in, below and above the **Target Range**, see [Time in Range and Coverage](#time-in-range-and-coverage) |
 | `report_unsupported_filter` | none | never runs, see [Unsupported Filters](#unsupported-filters) |
 
-- The model cannot name a period or a limit, not even the right one: any argument is an error. One request runs for every period of the question, so none can be left out. The model gets the results together, as `{"periods": [...]}` if there are several. `tool_calls` have one entry for each period, in the order of the question.
+- The model chooses the values, and the backend compares this [choice](#choice-of-the-model) with the question. The result is always complete, whatever was chosen; `arguments` in `tool_calls` have the choice.
+- The model cannot name a period or a limit, not even the right one: any such argument is an error. One request runs for every period of the question, so none can be left out. The model gets the results together, as `{"periods": [...]}` if there are several. `tool_calls` have one entry for each period, in the order of the question.
 - Times are in the time zone of the request, so the model has nothing to convert.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
 - With fewer than 4 measurements in the period, the result of `get_statistics` and `get_time_in_range` is only `start`, `end`, `first_day`, `last_day`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
@@ -202,7 +203,7 @@ The result of `get_time_in_range` for an hour of which 40 minutes are covered:
 ```
 
 - The calculation is the one of the [analytics module](#time-in-range): no interpolation, and a value holds until the next measurement, for at most 15 minutes. The rest of a longer gap is not covered.
-- The limits are 3.9 and 10.0 mmol/L, each one separately, unless the model passes others. It is told to do so only if the question names them. Limits that are not positive numbers, or a lower one that is not below the upper one, are an argument error. The applied limits are also in `arguments`. Values are compared with them exactly, and those equal to a limit are in range.
+- The limits are 3.9 and 10.0 mmol/L, each one separately, unless the [question names others](#reading-the-question). The applied limits are also in `arguments`. Values are compared with them exactly, and those equal to a limit are in range.
 - The three percentages are shares of the covered time. **Coverage** (`coverage_percentage`) is the covered time divided by the length of the period, up to now if it has not finished. `low_coverage` is true if it is below 70% before rounding. The model is then told in the `note` to say that the data covers only part of the period.
 - Percentages are calculated from exact durations and rounded to one decimal, so the three can add up to 99.9 or 100.1.
 - Durations are text in hours and minutes without zero parts, never in days, however long they are: `51 h`, `518 h 5 min`, `0 min`. So the model has nothing to convert. Each is rounded to whole minutes on its own, half a minute up, so the first three can differ from `covered_duration` by a minute.
@@ -252,9 +253,17 @@ The model must not calculate, but with only two values it often subtracted them 
 - As in the result itself, the model does not see `start` and `end`. The exception is periods with the same days as another one in the result, such as the last 3 and the last 12 hours: nothing else tells them apart.
 - Relative differences in percent, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`. Neither is a guarantee, so the backend also [checks the answer](#numbers-in-an-answer).
 
+#### Choice of the Model
+
+The model decides from the words of the question which values to request. The backend reads the same from the question (see [Values](#values)) and compares the two before anything runs (`validate_requests` in `app/services/assistant/tools.py`):
+
+- The first tools that run must together choose exactly the values of the question. If one is missing or not asked for, none of the requests runs, and the model gets an error that names it. Later requests of the same question can repeat values but not choose others.
+- For a general question the model is told the summary. For any other it is only told that the question names its values, so the choice is its own.
+- Text without any tool result is not an answer. The model is asked once to request tools; this is the same single correction as for [numbers](#numbers-in-an-answer).
+
 ### Reading the Question
 
-The backend reads the periods and the limits of the **Target Range** from the question (`app/services/assistant/questions.py`) before the model is contacted. The wordings it knows, in Russian and English, are in `app/services/assistant/vocabulary.py`.
+The backend reads the periods, the limits of the **Target Range** and the [values](#values) from the question (`app/services/assistant/questions.py`) before the model is contacted. The wordings it knows, in Russian and English, are in `app/services/assistant/vocabulary.py`.
 
 - The vocabulary is closed. Every word must belong to a period, to a limit or to the known words. Otherwise the question is not answered: an unknown word can change the period, such as "since", "until", "the first week of" or "except".
 - A question in which every word is understood and none names a period is about all data.
@@ -266,6 +275,27 @@ The backend reads the periods and the limits of the **Target Range** from the qu
 - If the question is not understood, the period does not exist or has not begun, or the lower limit is not below the upper one, the backend answers itself (`app/services/assistant/replies.py`), in Russian or English, with `200` and an empty `tool_calls`. It names the first parts of the question that it did not understand and gives examples. No other period is used instead.
 
 This makes a wrong period unlikely but not impossible, because known words can be combined in a way nobody thought of. To add a wording, add it to the vocabulary and to `tests/unit/test_assistant_questions.py`, together with similar ones that must not be understood.
+
+#### Values
+
+Which values a question asks for follows from its words as well (`app/services/assistant/values.py`). There are three results:
+
+- **Named**, such as "average" or "how many hours above 8". The time outside the range is below and above. "How long", "how much time" and hours ask for a duration; percent, a share, "how often" or no unit at all for a percentage.
+- **General**, if only glucose, data, a period or a comparison is named, as in "compare October and November". It gets a fixed summary: for one period the mean, the minimum, the maximum and the percentages in, below and above the range; for several the mean and the percentage in range.
+- **Unclear**, if a word hints at a value without telling which. The backend then asks back itself, like for a question that is not understood: `200`, no values, an empty `tool_calls`, and the model is not contacted.
+
+| Unclear | Example |
+|---|---|
+| A percentage or a length of time of nothing | "How long in November?" |
+| A range that can be the **Target Range** or from minimum to maximum | "What was my glucose range?" |
+| Values that can say something about each other. Different kinds have to be joined by "and" or a comma, and a time next to an average has to be called one | "Was my average above 8?", "my average time in range" |
+| High or low without a limit | "Was my sugar high?" |
+| A comparison with neither two periods nor two values | "How did my sugar change in November?" |
+| Single measurements, a share of them or the **Coverage** | "Show my measurements", "percentage of readings above 10" |
+| The **Data Range** together with a period | "When was my first measurement in November?" |
+| Nothing at all | "Hello" |
+
+All values of a question are given for all its periods, also in "average in October and maximum in November".
 
 ### Periods
 
@@ -320,7 +350,7 @@ The backend checks the text before it returns it (`app/services/assistant/number
 - A length of time with hours or minutes must equal a duration in a tool result, or a length in the question or in the arguments of the period, such as 24 hours for `last_hours` (`app/services/assistant/durations.py`). It is compared as a whole and as it is written, in Russian or English, without converting units. For `51 h 5 min`, "51 час 5 минут" is accepted; "51 час", "2 дня 3 часа 5 минут" and "3065 minutes" are not. "3 hours and 45 minutes" is one length, so it is not accepted because `3 h` and `45 min` are in the result, unless it stands in a list such as "24 h, 3 h and 45 min".
 - Lengths of time are compared only with each other: "10 hours" is not accepted because a limit is 10.0. Lengths in days, weeks, months or years alone are not checked, because they are normally the length of a period.
 - If one is not known, the model gets its answer back with these numbers and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
-- If the second answer has such a number too, or no call is left, the question ends with `502`.
+- If the second answer has such a number too, or no call is left, the question ends with `502`. Nothing of the rejected answer is returned.
 - Dates, times and other whole numbers without a unit are not checked, except as a difference ("the difference is 2"). A number such as 05.12 without a unit counts as a day.
 - The text is searched for common Russian and English wordings, so an unusual one can be missed, such as a duration whose unit stands before it ("hours in range: 54"). So is a calculated number that equals a given one or is written in words, such as "twice as high". A given number next to the wrong statistic or period is not noticed either.
 
@@ -328,10 +358,10 @@ The backend checks the text before it returns it (`app/services/assistant/number
 
 1. The Data Range is read. This includes the [ownership check](#dataset-ownership), so the model is never contacted about another User's Dataset.
 2. A question that names an [unsupported filter](#unsupported-filters) is declined here.
-3. The periods and limits are [read from the question](#reading-the-question). If that is not possible, it is declined here.
+3. The periods, limits and values are [read from the question](#reading-the-question). If that is not possible or not clear, the backend answers here.
 4. The model receives the messages. It either answers or requests tools.
-5. Requested tools run. The model's request, the thinking that led to it and the results are added to the messages, and step 4 repeats.
-6. An answer is returned after the [check of its numbers](#numbers-in-an-answer). If it fails, step 4 repeats, but only once.
+5. Requested tools run if they [fit the question](#choice-of-the-model). The model's request, the thinking that led to it and the results are added to the messages, and step 4 repeats.
+6. An answer is returned if a tool ran and after the [check of its numbers](#numbers-in-an-answer). If one of these fails, step 4 repeats, but only once.
 
 Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
@@ -341,14 +371,14 @@ Each database read is its own short transaction, so no connection is held while 
 
 - At most 4 model calls are made. Tools requested by the fourth are not run, and the question ends with `502`. A report of an [unsupported filter](#unsupported-filters) ends it with a refusal instead, in any call and whatever its arguments are.
 - At most 8 tools run per question. A tool counts once for each period it runs for.
-- The tools requested in one model call run all together or not at all. An unknown tool, invalid arguments in any request, or more requests than the remaining allowance reject all of them.
+- The tools requested in one model call run all together or not at all. An unknown tool, invalid arguments in any request, a [choice](#choice-of-the-model) that does not fit the question, or more requests than the remaining allowance reject all of them.
 - After a rejection the model receives an error for every request and can correct itself. Rejected requests use up a model call but no tool allowance, and do not appear in `tool_calls`.
 - `ASSISTANT_DEADLINE_SECONDS` (120 by default) limits the whole question: the first read of the Data Range, waiting in Ollama's queue, all model calls and all tools. AssistantService enforces it by cancelling whatever is running, so providers need no limit of their own.
 - No failed call is retried automatically.
 
 ### Privacy Boundary
 
-- The model receives the question, the periods and limits read from it, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking and an answer that it has to correct.
+- The model receives the question, the periods and limits read from it, the fixed summary if it is general, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking and an answer that it has to correct.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
@@ -359,7 +389,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, the model calls are used up without an answer, or an answer has [numbers of the model's own](#numbers-in-an-answer) and was already corrected once or has no call left for that.
+- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, the model calls are used up without an answer, the model answered without a tool result, or an answer has [numbers of the model's own](#numbers-in-an-answer) and was already corrected once or has no call left for that.
 - `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
 
@@ -375,11 +405,11 @@ The settings are described in the [README](../../README.md#assistant). They are 
 | `Tool finished` | tool name, duration |
 | `Tool requests rejected` | number of rejected requests |
 | `Unsupported filter declined` | nothing else |
-| `Answer rejected` | how many numbers no tool returned |
+| `Answer rejected` | how many numbers no tool returned, or that there was no tool result |
 | `Question answered` | duration |
 | `Question failed` | stage, error type, reason, duration |
 
-- The stage is `connection`, `timeout`, `response parsing`, `limits` (the model calls are used up) or `numbers` (the answer has numbers of the model's own). The reason is an error class, an HTTP status or a fixed text.
+- The stage is `connection`, `timeout`, `response parsing`, `limits` (the model calls are used up), `tools` (the model answered without a result) or `numbers` (the answer has numbers of the model's own). The reason is an error class, an HTTP status or a fixed text.
 - Questions, answers, thinking, tool arguments, tool results and provider bodies are never logged. Names of unknown tools are not logged either, because the model could have put anything there.
 - Errors of the HTTP client can quote the response. Only their type is kept, and debug messages of `httpcore` are switched off.
 - `app/api/logs.py` sends messages of the application to standard error from level `INFO`, unless whoever starts the API has configured logging.

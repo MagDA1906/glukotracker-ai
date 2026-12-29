@@ -4,8 +4,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
 from app.services.analytics.data_range import DataRange
@@ -22,6 +25,7 @@ from app.services.analytics.time_in_range import (
 from app.services.assistant.durations import format_duration
 from app.services.assistant.filters import refuses_without_numbers
 from app.services.assistant.periods import Interval, Period
+from app.services.assistant.values import RangePart, RangeUnit, Statistic, Values
 
 # Fewer would reveal single values. It lowers that risk but does not remove it.
 MIN_MEASUREMENTS = 4
@@ -61,20 +65,54 @@ _WHOLE_PERIODS_ONLY = (
     " report_unsupported_filter instead."
 )
 
-# The model misread periods, and nothing in its answers showed it. So it can name
-# neither a period nor a limit: the backend reads them from the question.
 _NO_ARGUMENTS = {"type": "object", "properties": {}, "additionalProperties": False}
 _PERIODS_OF_THE_QUESTION = (
-    " It takes no arguments: the periods are already taken from the question, and the"
+    " The periods are already taken from the question and are no argument, and the"
     " result has every one of them. first_day and last_day are the days of a period,"
     " both included."
 )
+_ONLY_ASKED_FOR = "Exactly those that the question asks for, no others."
+
+
+# The model misread periods, and nothing in its answers showed it. So it can name
+# neither a period nor a limit: the backend reads them from the question.
+class _Arguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _StatisticsArguments(_Arguments):
+    values: list[Statistic] = Field(min_length=1)
+
+
+class _TimeInRangeArguments(_Arguments):
+    parts: list[RangePart] = Field(min_length=1)
+    units: list[RangeUnit] = Field(min_length=1)
+
+
+def _describe_parameters(**arguments: tuple[type[StrEnum], str]) -> dict[str, Any]:
+    """Every argument is a list of names, and none can be left out."""
+    return {
+        "type": "object",
+        "properties": {
+            name: {
+                "type": "array",
+                "items": {"type": "string", "enum": [item.value for item in names]},
+                "minItems": 1,
+                "description": description,
+            }
+            for name, (names, description) in arguments.items()
+        },
+        "required": list(arguments),
+        "additionalProperties": False,
+    }
+
 
 DATA_RANGE_TOOL = ToolDefinition(
     name="get_dataset_data_range",
     description=(
         "Get the times of the first and the last glucose measurement"
-        " and the number of measurements. It takes no arguments."
+        " and the number of measurements. It takes no arguments. Call it only if the"
+        " question asks which period the data covers."
     ),
     parameters=_NO_ARGUMENTS,
 )
@@ -89,7 +127,13 @@ STATISTICS_TOOL = ToolDefinition(
         " before, already calculated. higher_in is the period with the higher value."
         f"{_WHOLE_PERIODS_ONLY}"
     ),
-    parameters=_NO_ARGUMENTS,
+    parameters=_describe_parameters(
+        values=(
+            Statistic,
+            f"{_ONLY_ASKED_FOR} mean is the average, minimum the lowest and maximum the"
+            " highest glucose.",
+        )
+    ),
 )
 
 TIME_IN_RANGE_TOOL = ToolDefinition(
@@ -98,7 +142,8 @@ TIME_IN_RANGE_TOOL = ToolDefinition(
         "Get how long glucose was in, below and above the target range, in percent and"
         " in hours and minutes."
         f"{_PERIODS_OF_THE_QUESTION}"
-        " So are the limits of the target range. The percentages are shares of"
+        " So are the limits of the target range, and those are no argument either. The"
+        " percentages are shares of"
         " covered_duration, the time covered by data. coverage_percentage is its share"
         " of the period."
         " There is no value for the time outside the target range: give below and"
@@ -108,7 +153,18 @@ TIME_IN_RANGE_TOOL = ToolDefinition(
         " higher_in is the period with the higher percentage."
         f"{_WHOLE_PERIODS_ONLY}"
     ),
-    parameters=_NO_ARGUMENTS,
+    parameters=_describe_parameters(
+        parts=(
+            RangePart,
+            f"{_ONLY_ASKED_FOR} The time outside the target range is both below_range"
+            " and above_range.",
+        ),
+        units=(
+            RangeUnit,
+            "duration for how long, how much time or how many hours. percentage for"
+            " percent, a share or how often, and if the question names neither.",
+        ),
+    ),
 )
 
 # It never runs: requesting it ends the work with tools. The real model tends to
@@ -155,6 +211,7 @@ class StatisticsRequest:
     """A valid request for statistics of one period."""
 
     requested: RequestedPeriod
+    values: tuple[Statistic, ...]
 
 
 @dataclass(frozen=True)
@@ -163,6 +220,8 @@ class TimeInRangeRequest:
 
     requested: RequestedPeriod
     target_range: TargetRange
+    parts: tuple[RangePart, ...]
+    units: tuple[RangeUnit, ...]
 
 
 @dataclass(frozen=True)
@@ -219,67 +278,123 @@ def validate_requests(
     allowance: int,
     periods: Sequence[RequestedPeriod],
     target_range: TargetRange,
+    asked: Values,
+    is_first: bool,
 ) -> list[list[ValidRequest]]:
     """Return what to run for each request, or raise RejectedRequestsError.
 
-    A request for a period runs for all of them, so that none can be left out.
+    A request for a period runs for all of them, so that none can be left out. The
+    first requests that run have to choose everything that is asked for, and none can
+    choose anything else.
     """
     valid: list[list[ValidRequest]] = []
     errors: list[str | None] = []
+    chosen = Values()
     for request in requests:
         try:
-            valid.append(_validate(request, periods, target_range))
-            errors.append(None)
+            runs, values = _validate(request, periods, target_range)
         except _RequestError as error:
             errors.append(str(error))
+            continue
 
-    if sum(map(len, valid)) + sum(error is not None for error in errors) > allowance:
+        valid.append(runs)
+        chosen |= values
+        needless = values - asked
+        errors.append(
+            f"The question does not ask for: {needless}. Nothing was run."
+            if needless
+            else None
+        )
+
+    unreadable = len(requests) - len(valid)
+    # What the unreadable ones were meant to choose is not known.
+    missing = asked - chosen if is_first and not unreadable else Values()
+
+    if sum(map(len, valid)) + unreadable > allowance:
         rest = f"Too many requests: {allowance} more can run. Nothing was run."
+        missing = Values()
     elif any(errors):
         rest = "This request is valid but was not run, because another one is not."
+    elif missing:
+        rest = "This request is valid but was not run."
     else:
         return valid
 
-    raise RejectedRequestsError([error or rest for error in errors])
+    addition = (
+        f" The question also asks for: {missing}. Request everything it asks for in one"
+        " step."
+        if missing
+        else ""
+    )
+    raise RejectedRequestsError([(error or rest) + addition for error in errors])
 
 
 def _validate(
     request: ToolRequest, periods: Sequence[RequestedPeriod], target_range: TargetRange
-) -> list[ValidRequest]:
-    runs: list[ValidRequest]
-    if request.name == DATA_RANGE_TOOL.name:
-        runs = [DataRangeRequest()]
-    elif request.name == STATISTICS_TOOL.name:
-        runs = [StatisticsRequest(period) for period in periods]
-    elif request.name == TIME_IN_RANGE_TOOL.name:
-        runs = [TimeInRangeRequest(period, target_range) for period in periods]
-    else:
-        names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
-        raise _RequestError(f"Unknown tool. Available tools: {names}.")
+) -> tuple[list[ValidRequest], Values]:
+    """Return the runs, one for each period, and the values they are chosen for."""
+    try:
+        if request.name == DATA_RANGE_TOOL.name:
+            _Arguments.model_validate(request.arguments)
+            return [DataRangeRequest()], Values(data_range=True)
 
-    if request.arguments:
-        raise _RequestError(
-            "Invalid arguments. This tool takes no arguments. Periods and limits are"
-            " taken from the question and cannot be changed."
-        )
+        if request.name == STATISTICS_TOOL.name:
+            values = _StatisticsArguments.model_validate(request.arguments).values
+            chosen = Values(frozenset(values))
+            in_order = tuple(value for value in Statistic if value in values)
+            return [StatisticsRequest(period, in_order) for period in periods], chosen
 
-    return runs
+        if request.name == TIME_IN_RANGE_TOOL.name:
+            arguments = _TimeInRangeArguments.model_validate(request.arguments)
+            parts = tuple(part for part in RangePart if part in arguments.parts)
+            units = tuple(unit for unit in RangeUnit if unit in arguments.units)
+            return [
+                TimeInRangeRequest(period, target_range, parts, units)
+                for period in periods
+            ], Values.of_time_in_range(parts, units)
+    except ValidationError:
+        raise _RequestError(_explain_arguments(request.name)) from None
+
+    names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
+    raise _RequestError(f"Unknown tool. Available tools: {names}.")
+
+
+def _explain_arguments(name: str) -> str:
+    [parameters] = [tool.parameters for tool in TOOL_DEFINITIONS if tool.name == name]
+    allowed = " and ".join(
+        f"{argument}, a list of {', '.join(schema['items']['enum'])}"
+        for argument, schema in parameters["properties"].items()
+    )
+    return (
+        "Invalid arguments. This tool takes"
+        f" {f'only {allowed}' if allowed else 'no arguments'}. Periods and limits are"
+        " taken from the question and cannot be changed."
+    )
 
 
 def describe_arguments(
-    requested: RequestedPeriod,
-    timezone: ZoneInfo,
-    target_range: TargetRange | None = None,
+    request: StatisticsRequest | TimeInRangeRequest, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the period as the question named it, the limits and the computed bounds.
+    """Give the period as the question named it, the choice of the model, the limits of
+    the question and the computed bounds.
 
     For dates the bounds replace the first and the last day, so that start and end
     mean the same for every period.
     """
+    choice: dict[str, Any]
+    if isinstance(request, StatisticsRequest):
+        choice = {"values": list(request.values)}
+    else:
+        choice = {
+            "parts": list(request.parts),
+            "units": list(request.units),
+            **_describe_limits(request.target_range),
+        }
+
     return {
-        **requested.period.model_dump(exclude_none=True),
-        **(_describe_limits(target_range) if target_range else {}),
-        **_describe_bounds(requested.interval, timezone),
+        **request.requested.period.model_dump(exclude_none=True),
+        **choice,
+        **_describe_bounds(request.requested.interval, timezone),
     }
 
 

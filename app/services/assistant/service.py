@@ -30,7 +30,11 @@ from app.services.assistant.durations import (
     lengths_in_result,
     lengths_in_text,
 )
-from app.services.assistant.errors import ModelCallsUsedUpError, OwnNumbersError
+from app.services.assistant.errors import (
+    ModelCallsUsedUpError,
+    NoResultError,
+    OwnNumbersError,
+)
 from app.services.assistant.filters import (
     names_unsupported_filter,
     word_refusal,
@@ -38,6 +42,7 @@ from app.services.assistant.filters import (
 from app.services.assistant.instructions import (
     build_correction,
     build_instructions,
+    build_request_for_tools,
 )
 from app.services.assistant.numbers import (
     find_own_numbers,
@@ -191,6 +196,16 @@ class AssistantService:
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
 
             if isinstance(reply, TextAnswer):
+                if not tool_calls:
+                    # Every question that is understood needs a result.
+                    logger.warning("Answer rejected: no tool result")
+                    if corrected or call == MAX_MODEL_CALLS:
+                        raise NoResultError("no tool ran")
+
+                    corrected = True
+                    messages += [reply, UserMessage(build_request_for_tools())]
+                    continue
+
                 own_numbers = _find_own_numbers_and_lengths(
                     reply.text, question, data_range, tool_calls
                 )
@@ -224,6 +239,8 @@ class AssistantService:
                     allowance=MAX_TOOL_CALLS - len(tool_calls),
                     periods=periods,
                     target_range=scope.target_range,
+                    asked=scope.asked.values,
+                    is_first=not tool_calls,
                 )
             except RejectedRequestsError as rejection:
                 errors = rejection.errors
@@ -307,7 +324,7 @@ class AssistantService:
                 earlier.append(current)
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
-                    arguments=describe_arguments(requested, timezone),
+                    arguments=describe_arguments(request, timezone),
                     result=result,
                 )
             case TimeInRangeRequest(requested=requested, target_range=target_range):
@@ -330,7 +347,7 @@ class AssistantService:
                 earlier.append(time_in_range)
                 return ToolCall(
                     name=TIME_IN_RANGE_TOOL.name,
-                    arguments=describe_arguments(requested, timezone, target_range),
+                    arguments=describe_arguments(request, timezone),
                     result=result,
                 )
 
