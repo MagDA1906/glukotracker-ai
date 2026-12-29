@@ -4,10 +4,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
 from app.services.analytics.data_range import DataRange
@@ -16,6 +16,8 @@ from app.services.analytics.statistics import (
     GlucoseStatistics,
     compare_statistics,
 )
+from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
+from app.services.assistant.durations import format_duration
 from app.services.assistant.filters import refuses_without_numbers
 from app.services.assistant.periods import (
     PERIOD_EXAMPLES,
@@ -28,16 +30,35 @@ from app.services.assistant.periods import (
 
 # Fewer would reveal single values. It lowers that risk but does not remove it.
 MIN_MEASUREMENTS = 4
+# Percent of the period. With less Coverage the answer has to mention it.
+LOW_COVERAGE = 70
 
 # Next to the values, because the model did not recall the same rule from the
 # instructions when it was asked for a percentage.
 VALUES_NOTE = (
     "Repeat these numbers as they are and never calculate another one from them. Only"
-    " if the question asks for one, such as a percentage or the spread between minimum"
-    " and maximum, say that it is not supported."
+    " if the question asks for one, such as a relative difference in percent or the"
+    " spread between minimum and maximum, say that it is not supported."
+)
+TIME_IN_RANGE_NOTE = (
+    "Repeat these numbers as they are and never calculate another one from them. In"
+    " particular, do not add below and above, and do not convert between percentages"
+    " and durations or between hours and days. The durations count only the time"
+    " covered by data: whenever you give one in, below or above the target range, give"
+    " covered_duration as well."
+)
+LOW_COVERAGE_NOTE = (
+    "The data covers only part of the period: say so in the answer, with"
+    " coverage_percentage and covered_duration."
 )
 # The model often did not mention it when it had to compare last_day with today.
 UNFINISHED_NOTE = "This period has not finished yet: say so in the answer."
+
+_WHOLE_PERIODS_ONLY = (
+    " Never call it if the question is about only some of the time in a period:"
+    " values for the whole period would be misleading. Call"
+    " report_unsupported_filter instead."
+)
 
 DATA_RANGE_TOOL = ToolDefinition(
     name="get_dataset_data_range",
@@ -58,12 +79,50 @@ STATISTICS_TOOL = ToolDefinition(
         " If you asked for other periods before, compared_with in the result has the"
         " differences from each of them, already calculated. higher_in is the period"
         " with the higher value."
-        " Never call it if the question is about only some of the time in a period:"
-        " values for the whole period would be misleading. Call"
-        " report_unsupported_filter instead."
+        f"{_WHOLE_PERIODS_ONLY}"
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
     parameters=PERIOD_PARAMETERS,
+)
+
+_LIMIT_DESCRIPTION = (
+    "{} limit of the target range in mmol/L. Pass it only if the question names it."
+    " Otherwise omit it: {} is used."
+)
+
+TIME_IN_RANGE_TOOL = ToolDefinition(
+    name="get_time_in_range",
+    description=(
+        "Get how long glucose was in, below and above the target range in one period,"
+        " in percent and in hours and minutes. Call it once for each period."
+        " first_day and last_day in the result are the days of the period, both"
+        " included. The percentages are shares of covered_duration, the time covered"
+        " by data. coverage_percentage is its share of the period."
+        " There is no value for the time outside the target range: give below and"
+        " above separately."
+        f"{_WHOLE_PERIODS_ONLY}"
+        f" Examples of arguments: {PERIOD_EXAMPLES}."
+    ),
+    parameters={
+        **PERIOD_PARAMETERS,
+        "properties": {
+            **PERIOD_PARAMETERS["properties"],
+            "lower_bound": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": _LIMIT_DESCRIPTION.format(
+                    "Lower", TargetRange().lower_bound
+                ),
+            },
+            "upper_bound": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": _LIMIT_DESCRIPTION.format(
+                    "Upper", TargetRange().upper_bound
+                ),
+            },
+        },
+    },
 )
 
 # It never runs: requesting it ends the work with tools. The real model tends to
@@ -73,16 +132,25 @@ UNSUPPORTED_FILTER_TOOL = ToolDefinition(
     description=(
         "Call this, and no other tool, if the question is about only some of the time"
         " in a period: a part of the day, clock times, some days of the week or the"
-        " time of an activity. Not for the last hours: get_statistics has last_hours."
-        " It takes no arguments."
+        " time of an activity. Not for the last hours: the other tools have"
+        " last_hours. It takes no arguments."
     ),
     parameters={"type": "object", "properties": {}, "additionalProperties": False},
 )
 
-TOOL_DEFINITIONS = (UNSUPPORTED_FILTER_TOOL, DATA_RANGE_TOOL, STATISTICS_TOOL)
+TOOL_DEFINITIONS = (
+    UNSUPPORTED_FILTER_TOOL,
+    DATA_RANGE_TOOL,
+    STATISTICS_TOOL,
+    TIME_IN_RANGE_TOOL,
+)
 
 
 _PERIOD_ADAPTER: TypeAdapter[Period] = TypeAdapter(Period)
+# Strict, because values from the model are not converted or guessed.
+_LIMIT_ADAPTER: TypeAdapter[float] = TypeAdapter(
+    Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+)
 
 
 @dataclass(frozen=True)
@@ -91,8 +159,8 @@ class DataRangeRequest:
 
 
 @dataclass(frozen=True)
-class StatisticsRequest:
-    """A valid request for statistics, with the bounds of its period."""
+class PeriodRequest:
+    """A valid request for one period, with its bounds."""
 
     period: Period
     # None if there is no data that the period could cover.
@@ -104,6 +172,18 @@ class StatisticsRequest:
 
 
 @dataclass(frozen=True)
+class StatisticsRequest(PeriodRequest):
+    """A valid request for statistics."""
+
+
+@dataclass(frozen=True)
+class TimeInRangeRequest(PeriodRequest):
+    """A valid request for Time in Range."""
+
+    target_range: TargetRange
+
+
+@dataclass(frozen=True)
 class PeriodStatistics:
     """Exact values, so that differences are not calculated from rounded ones."""
 
@@ -111,7 +191,17 @@ class PeriodStatistics:
     statistics: GlucoseStatistics
 
 
-ValidRequest = DataRangeRequest | StatisticsRequest
+@dataclass(frozen=True)
+class PeriodTimeInRange:
+    """Exact values, like those of PeriodStatistics."""
+
+    interval: Interval | None
+    target_range: TargetRange
+    # None if the period has no duration.
+    statistics: TimeInRangeStatistics | None
+
+
+ValidRequest = DataRangeRequest | StatisticsRequest | TimeInRangeRequest
 
 
 @dataclass(frozen=True)
@@ -180,40 +270,89 @@ def _validate(
         return DataRangeRequest()
 
     if request.name == STATISTICS_TOOL.name:
-        try:
-            period = _PERIOD_ADAPTER.validate_python(request.arguments)
-            interval = compute_interval(
-                period, now=now, timezone=timezone, data_range=data_range
-            )
-        except ValidationError:
-            raise _RequestError(
-                "Invalid arguments. period is only a name, and the other values"
-                f" are separate arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
-                " n is a positive integer. start and end are MM-DD."
-            ) from None
-        except PeriodError as error:
-            raise _RequestError(
-                f"Invalid arguments. {error} If the question asks for exactly this,"
-                " explain it and do not use another period."
-            ) from None
-
+        period = _validate_period(request.arguments)
+        interval = _compute_interval(period, now, timezone, data_range)
         return StatisticsRequest(period, interval)
+
+    if request.name == TIME_IN_RANGE_TOOL.name:
+        limits = {
+            name: value
+            for name, value in request.arguments.items()
+            if name in ("lower_bound", "upper_bound")
+        }
+        period = _validate_period(
+            {k: v for k, v in request.arguments.items() if k not in limits}
+        )
+        target_range = _validate_limits(limits)
+        interval = _compute_interval(period, now, timezone, data_range)
+        return TimeInRangeRequest(period, interval, target_range)
 
     names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
     raise _RequestError(f"Unknown tool. Available tools: {names}.")
 
 
-def describe_period(
-    period: Period, interval: Interval | None, timezone: ZoneInfo
-) -> dict[str, Any]:
-    """Give the period as it was requested, and the bounds computed for it.
+def _validate_period(arguments: dict[str, Any]) -> Period:
+    try:
+        return _PERIOD_ADAPTER.validate_python(arguments)
+    except ValidationError:
+        raise _RequestError(
+            "Invalid arguments. period is only a name, and the other values"
+            f" are separate arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
+            " n is a positive integer. start and end are MM-DD."
+        ) from None
+
+
+def _compute_interval(
+    period: Period, now: datetime, timezone: ZoneInfo, data_range: DataRange
+) -> Interval | None:
+    try:
+        return compute_interval(
+            period, now=now, timezone=timezone, data_range=data_range
+        )
+    except PeriodError as error:
+        raise _RequestError(
+            f"Invalid arguments. {error} If the question asks for exactly this,"
+            " explain it and do not use another period."
+        ) from None
+
+
+def _validate_limits(limits: dict[str, Any]) -> TargetRange:
+    try:
+        target_range = TargetRange(
+            **{
+                # The shortest decimal is what the model wrote: 3.9 is exactly 3.9.
+                name: Decimal(str(_LIMIT_ADAPTER.validate_python(value)))
+                for name, value in limits.items()
+            }
+        )
+    except ValidationError:
+        target_range = None
+
+    if target_range is None or target_range.lower_bound >= target_range.upper_bound:
+        raise _RequestError(
+            "Invalid arguments. lower_bound and upper_bound are positive numbers, and"
+            " lower_bound is below upper_bound, also if one of them is omitted and its"
+            " default is used. If the question asks for exactly these limits, explain"
+            " it and do not use others."
+        )
+
+    return target_range
+
+
+def describe_arguments(request: PeriodRequest, timezone: ZoneInfo) -> dict[str, Any]:
+    """Give the period as it was requested, the limits and the computed bounds.
 
     For dates the bounds replace the first and the last day, so that start and end
     mean the same for every period.
     """
     return {
-        **period.model_dump(exclude_none=True),
-        **_describe_bounds(interval, timezone),
+        **request.period.model_dump(exclude_none=True),
+        **(
+            _describe_limits(request.target_range)
+            if isinstance(request, TimeInRangeRequest)
+            else {}
+        ),
+        **_describe_bounds(request.interval, timezone),
     }
 
 
@@ -241,10 +380,7 @@ def describe_statistics(
     calculates them itself if it has only the values, even when told not to.
     """
     statistics = current.statistics
-    period = {
-        **_describe_interval(current.interval, timezone),
-        "timezone": timezone.key,
-    }
+    period = _describe_period(current.interval, timezone)
 
     if (
         statistics.count < MIN_MEASUREMENTS
@@ -252,11 +388,7 @@ def describe_statistics(
         or statistics.minimum is None
         or statistics.maximum is None
     ):
-        return {
-            **period,
-            "measurement_count": statistics.count,
-            "insufficient_data": True,
-        }
+        return {**period, **_describe_insufficient_data(statistics.count)}
 
     comparisons = _describe_comparisons(current, earlier, timezone)
 
@@ -267,6 +399,40 @@ def describe_statistics(
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
         **({"compared_with": comparisons} if comparisons else {}),
+    }
+
+
+def describe_time_in_range(
+    current: PeriodTimeInRange, timezone: ZoneInfo
+) -> dict[str, Any]:
+    """Give the shares and durations, or nothing of them if there is too little data."""
+    statistics = current.statistics
+    period = _describe_period(current.interval, timezone)
+
+    if (
+        statistics is None
+        or statistics.measurement_count < MIN_MEASUREMENTS
+        or statistics.in_range_percentage is None
+        or statistics.below_range_percentage is None
+        or statistics.above_range_percentage is None
+        or statistics.coverage_percentage is None
+    ):
+        count = statistics.measurement_count if statistics else 0
+        return {**period, **_describe_insufficient_data(count)}
+
+    return {
+        **period,
+        **_describe_limits(current.target_range),
+        "in_range_percentage": _round(statistics.in_range_percentage),
+        "below_range_percentage": _round(statistics.below_range_percentage),
+        "above_range_percentage": _round(statistics.above_range_percentage),
+        "in_range_duration": format_duration(statistics.in_range_duration),
+        "below_range_duration": format_duration(statistics.below_range_duration),
+        "above_range_duration": format_duration(statistics.above_range_duration),
+        "coverage_percentage": _round(statistics.coverage_percentage),
+        "covered_duration": format_duration(statistics.valid_duration),
+        "measurement_count": statistics.measurement_count,
+        "low_coverage": statistics.coverage_percentage < LOW_COVERAGE,
     }
 
 
@@ -377,6 +543,10 @@ def describe_for_model(
     notes = [UNFINISHED_NOTE] if unfinished else []
     if "mean" in described:
         notes.append(VALUES_NOTE)
+    if "in_range_percentage" in described:
+        notes.append(TIME_IN_RANGE_NOTE)
+    if described.get("low_coverage"):
+        notes.append(LOW_COVERAGE_NOTE)
     if notes:
         described["note"] = " ".join(notes)
 
@@ -393,6 +563,22 @@ def _leave_out_bounds(period: dict[str, Any]) -> dict[str, Any]:
         name: _leave_out_bounds(value) if isinstance(value, dict) else value
         for name, value in period.items()
         if name not in ("start", "end")
+    }
+
+
+def _describe_period(interval: Interval | None, timezone: ZoneInfo) -> dict[str, Any]:
+    """Give what the result of every tool with a period begins with."""
+    return {**_describe_interval(interval, timezone), "timezone": timezone.key}
+
+
+def _describe_insufficient_data(count: int) -> dict[str, Any]:
+    return {"measurement_count": count, "insufficient_data": True}
+
+
+def _describe_limits(target_range: TargetRange) -> dict[str, Any]:
+    return {
+        "lower_bound": float(target_range.lower_bound),
+        "upper_bound": float(target_range.upper_bound),
     }
 
 

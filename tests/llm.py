@@ -42,3 +42,9 @@ class UseDeadline(Protocol):
     """Makes the API stop a question after this many seconds."""
 
     def __call__(self, seconds: float) -> None: ...
+
+
+class UseNow(Protocol):
+    """Makes the assistant take this moment for now."""
+
+    def __call__(self, now: str) -> None: ...
