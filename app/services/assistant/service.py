@@ -45,6 +45,7 @@ from app.services.assistant.tools import (
     TOOL_DEFINITIONS,
     DataRangeRequest,
     PeriodRequest,
+    PeriodResult,
     PeriodStatistics,
     PeriodTimeInRange,
     RejectedRequestsError,
@@ -148,7 +149,7 @@ class AssistantService:
         ]
         tool_calls: list[ToolCall] = []
         # Filled by the tools that run.
-        earlier: list[PeriodStatistics] = []
+        earlier: list[PeriodResult] = []
         corrected = False
 
         for call in range(1, MAX_MODEL_CALLS + 1):
@@ -248,9 +249,9 @@ class AssistantService:
         dataset_id: UUID,
         user_id: UUID,
         timezone: ZoneInfo,
-        earlier: list[PeriodStatistics],
+        earlier: list[PeriodResult],
     ) -> ToolCall:
-        """Run the tool. Statistics are compared with the earlier and added to them."""
+        """Run the tool. Its result is compared with the earlier and added to them."""
         match request:
             case DataRangeRequest():
                 data_range = await self._get_data_range(
@@ -266,7 +267,11 @@ class AssistantService:
                     interval, dataset_id=dataset_id, user_id=user_id
                 )
                 current = PeriodStatistics(interval, statistics)
-                result = describe_statistics(current, timezone, earlier=earlier)
+                result = describe_statistics(
+                    current,
+                    timezone,
+                    earlier=[e for e in earlier if isinstance(e, PeriodStatistics)],
+                )
                 earlier.append(current)
                 return ToolCall(
                     name=STATISTICS_TOOL.name,
@@ -284,10 +289,16 @@ class AssistantService:
                         user_id=user_id,
                     ),
                 )
+                result = describe_time_in_range(
+                    time_in_range,
+                    timezone,
+                    earlier=[e for e in earlier if isinstance(e, PeriodTimeInRange)],
+                )
+                earlier.append(time_in_range)
                 return ToolCall(
                     name=TIME_IN_RANGE_TOOL.name,
                     arguments=describe_arguments(request, timezone),
-                    result=describe_time_in_range(time_in_range, timezone),
+                    result=result,
                 )
 
     async def _get_statistics(

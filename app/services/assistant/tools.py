@@ -1,6 +1,6 @@
 """The tools the model may request, their results and the form in which it sees them."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -16,7 +16,11 @@ from app.services.analytics.statistics import (
     GlucoseStatistics,
     compare_statistics,
 )
-from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
+from app.services.analytics.time_in_range import (
+    TargetRange,
+    TimeInRangeStatistics,
+    compare_time_in_range,
+)
 from app.services.assistant.durations import format_duration
 from app.services.assistant.filters import refuses_without_numbers
 from app.services.assistant.periods import (
@@ -39,6 +43,12 @@ VALUES_NOTE = (
     "Repeat these numbers as they are and never calculate another one from them. Only"
     " if the question asks for one, such as a relative difference in percent or the"
     " spread between minimum and maximum, say that it is not supported."
+)
+# Only next to differences: the unit of mean, minimum and maximum is clear.
+PERCENTAGE_POINTS_NOTE = (
+    "The differences in compared_with are in percentage points. There are none between"
+    " durations: if asked for one, give both durations and the difference between the"
+    " percentages, and do not subtract."
 )
 TIME_IN_RANGE_NOTE = (
     "Repeat these numbers as they are and never calculate another one from them. In"
@@ -100,6 +110,9 @@ TIME_IN_RANGE_TOOL = ToolDefinition(
         " by data. coverage_percentage is its share of the period."
         " There is no value for the time outside the target range: give below and"
         " above separately."
+        " If you asked for other periods with the same limits before, compared_with in"
+        " the result has the differences between the percentages, already calculated in"
+        " percentage points. higher_in is the period with the higher percentage."
         f"{_WHOLE_PERIODS_ONLY}"
         f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
@@ -201,6 +214,7 @@ class PeriodTimeInRange:
     statistics: TimeInRangeStatistics | None
 
 
+PeriodResult = PeriodStatistics | PeriodTimeInRange
 ValidRequest = DataRangeRequest | StatisticsRequest | TimeInRangeRequest
 
 
@@ -390,22 +404,34 @@ def describe_statistics(
     ):
         return {**period, **_describe_insufficient_data(statistics.count)}
 
-    comparisons = _describe_comparisons(current, earlier, timezone)
-
     return {
         **period,
         "mean": _round(statistics.mean),
         "minimum": _round(statistics.minimum),
         "maximum": _round(statistics.maximum),
         "measurement_count": statistics.count,
-        **({"compared_with": comparisons} if comparisons else {}),
+        **_describe_comparisons(
+            current.interval,
+            (
+                (other.interval, _compare_statistics(current, other))
+                for other in earlier
+            ),
+            timezone,
+        ),
     }
 
 
 def describe_time_in_range(
-    current: PeriodTimeInRange, timezone: ZoneInfo
+    current: PeriodTimeInRange,
+    timezone: ZoneInfo,
+    *,
+    earlier: Sequence[PeriodTimeInRange] = (),
 ) -> dict[str, Any]:
-    """Give the shares and durations, or nothing of them if there is too little data."""
+    """Give the shares and durations, or nothing of them if there is too little data.
+
+    Only the shares are compared with earlier periods: durations depend on how long
+    the periods are and how much of them is covered.
+    """
     statistics = current.statistics
     period = _describe_period(current.interval, timezone)
 
@@ -433,33 +459,74 @@ def describe_time_in_range(
         "covered_duration": format_duration(statistics.valid_duration),
         "measurement_count": statistics.measurement_count,
         "low_coverage": statistics.coverage_percentage < LOW_COVERAGE,
+        **_describe_comparisons(
+            current.interval,
+            (
+                (other.interval, _compare_time_in_range(current, other))
+                for other in earlier
+            ),
+            timezone,
+        ),
+    }
+
+
+def _compare_statistics(
+    current: PeriodStatistics, other: PeriodStatistics
+) -> dict[str, ComparedValues]:
+    comparison = compare_statistics(current.statistics, other.statistics)
+    # The difference would reveal values that were withheld.
+    if comparison is None or other.statistics.count < MIN_MEASUREMENTS:
+        return {}
+
+    return {
+        "mean": comparison.mean,
+        "minimum": comparison.minimum,
+        "maximum": comparison.maximum,
+    }
+
+
+def _compare_time_in_range(
+    current: PeriodTimeInRange, other: PeriodTimeInRange
+) -> dict[str, ComparedValues]:
+    if (
+        current.statistics is None
+        or other.statistics is None
+        or other.statistics.measurement_count < MIN_MEASUREMENTS
+        or other.target_range != current.target_range
+    ):
+        return {}
+
+    comparison = compare_time_in_range(current.statistics, other.statistics)
+    if comparison is None:
+        return {}
+
+    return {
+        "in_range_percentage": comparison.in_range_percentage,
+        "below_range_percentage": comparison.below_range_percentage,
+        "above_range_percentage": comparison.above_range_percentage,
     }
 
 
 def _describe_comparisons(
-    current: PeriodStatistics, earlier: Sequence[PeriodStatistics], timezone: ZoneInfo
-) -> list[dict[str, Any]]:
+    current: Interval | None,
+    compared: Iterable[tuple[Interval | None, Mapping[str, ComparedValues]]],
+    timezone: ZoneInfo,
+) -> dict[str, Any]:
+    """Give compared_with, or nothing if there is no other period with values."""
     comparisons: dict[Interval | None, dict[str, Any]] = {}
-    period = _describe_interval(current.interval, timezone)
-    for other in earlier:
-        # The difference would reveal values that were withheld.
-        if other.statistics.count < MIN_MEASUREMENTS:
-            continue
-
-        comparison = compare_statistics(current.statistics, other.statistics)
+    period = _describe_interval(current, timezone)
+    for interval, values_by_name in compared:
         # A period can be requested again.
-        if comparison is None or other.interval == current.interval:
+        if not values_by_name or interval == current:
             continue
 
-        other_period = _describe_interval(other.interval, timezone)
-        comparisons[other.interval] = {
-            **other_period,
-            "mean": _describe_compared(comparison.mean, period, other_period),
-            "minimum": _describe_compared(comparison.minimum, period, other_period),
-            "maximum": _describe_compared(comparison.maximum, period, other_period),
+        other_period = _describe_interval(interval, timezone)
+        comparisons[interval] = other_period | {
+            name: _describe_compared(values, period, other_period)
+            for name, values in values_by_name.items()
         }
 
-    return list(comparisons.values())
+    return {"compared_with": list(comparisons.values())} if comparisons else {}
 
 
 def _describe_compared(
@@ -545,6 +612,8 @@ def describe_for_model(
         notes.append(VALUES_NOTE)
     if "in_range_percentage" in described:
         notes.append(TIME_IN_RANGE_NOTE)
+        if "compared_with" in described:
+            notes.append(PERCENTAGE_POINTS_NOTE)
     if described.get("low_coverage"):
         notes.append(LOW_COVERAGE_NOTE)
     if notes:

@@ -31,7 +31,8 @@ question, say that the period is not supported. Do not use another one instead.
 another date instead.
 - To compare periods, call the tool for each of them. The later result has the \
 difference in compared_with. Give the value of each period and this difference as it \
-is.
+is. Differences between percentages are in percentage points. There are none between \
+durations: give both durations and the difference between the percentages.
 - A relative difference in percent, the spread between minimum and maximum and other \
 values that no result has are not supported: say so if asked for them, and give the \
 values there are.
