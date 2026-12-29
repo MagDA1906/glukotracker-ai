@@ -6,7 +6,7 @@ from typing import Any
 
 from app.services.assistant.durations import lengths_in_result, states_length
 from app.services.assistant.numbers import Value, find_values
-from app.services.assistant.text import NUMBER
+from app.services.assistant.text import NUMBER, is_russian
 
 # Only whole periods are supported. The real model understood such questions and
 # still requested statistics for the whole period, so this does not depend on it.
@@ -90,7 +90,6 @@ _NAMED_PERIOD = re.compile(
 )
 _STATISTICS = ("mean", "minimum", "maximum")
 _SHARES = ("in_range_percentage", "below_range_percentage", "above_range_percentage")
-_CYRILLIC = re.compile("[а-яё]", re.IGNORECASE)
 
 
 def names_unsupported_filter(question: str) -> bool:
@@ -156,7 +155,7 @@ def word_refusal(question: str) -> str:
     The real model often thought about this until the deadline. The doctor is
     named because the question can also ask for advice.
     """
-    if _CYRILLIC.search(question):
+    if is_russian(question):
         return (
             "Такой фильтр не поддерживается: нельзя отобрать данные по времени суток,"
             " дням недели или занятиям."

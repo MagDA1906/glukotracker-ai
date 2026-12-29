@@ -1,9 +1,9 @@
-"""The periods the model may name. Only the backend computes their bounds."""
+"""The periods a question can be about, and their bounds."""
 
 from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import MAXYEAR, MINYEAR, UTC, date, datetime, time, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
@@ -21,7 +21,7 @@ Year = Annotated[int, Field(ge=MINYEAR, le=MAXYEAR)]
 
 
 class _Period(BaseModel):
-    # Values from the model are not converted or guessed.
+    # Nothing is converted or guessed.
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
@@ -95,92 +95,6 @@ Period = Annotated[
     Field(discriminator="period"),
 ]
 
-# What the model is told about the periods above.
-PERIOD_EXAMPLES = (
-    '{"period": "all_data"} for all data,'
-    ' {"period": "last_hours", "n": 24} for the last 24 hours,'
-    ' {"period": "last_days", "n": 7} for the last 7 days,'
-    ' {"period": "last_months", "n": 3} for the last 3 months,'
-    ' {"period": "previous_week"} for the last calendar week,'
-    ' {"period": "month", "month": 11} for November,'
-    ' {"period": "this_year"} for this year,'
-    ' {"period": "dates", "start": "11-05", "end": "11-12"} for 5 to 12 November'
-)
-
-# JSON Schema. Flat, because the model does not fill in nested objects reliably.
-PERIOD_PARAMETERS: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "period": {
-            "type": "string",
-            "enum": [
-                "all_data",
-                "last_hours",
-                "last_days",
-                "last_weeks",
-                "last_months",
-                "today",
-                "yesterday",
-                "this_week",
-                "previous_week",
-                "this_month",
-                "previous_month",
-                "month",
-                "this_year",
-                "previous_year",
-                "year",
-                "dates",
-            ],
-            "description": (
-                "Only the name of the kind. n, month, start, end and year are"
-                " separate arguments next to it."
-                " The kinds with last_ are counted back from the current time. The"
-                " others follow the calendar; weeks begin on Monday. dates is one"
-                " day or any range of days."
-            ),
-        },
-        "n": {
-            "type": "integer",
-            "minimum": 1,
-            "description": (
-                "Number of hours, days, weeks or months. Required for the kinds"
-                " with last_, omitted for the others."
-            ),
-        },
-        "month": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 12,
-            "description": "Required for month, omitted for the others.",
-        },
-        "start": {
-            "type": "string",
-            "pattern": MONTH_DAY_PATTERN,
-            "description": (
-                "First day as MM-DD. Required for dates, omitted for the others."
-            ),
-        },
-        "end": {
-            "type": "string",
-            "pattern": MONTH_DAY_PATTERN,
-            "description": (
-                "Last day as MM-DD, included in the period. Required for dates,"
-                " omitted for the others."
-            ),
-        },
-        "year": {
-            "type": "integer",
-            "description": (
-                "Required for year. Also the year of month or of the start of"
-                " dates: omit it there unless the question names a year, the latest"
-                " one is used."
-            ),
-        },
-    },
-    "required": ["period"],
-    "additionalProperties": False,
-}
-
 
 @dataclass(frozen=True)
 class Interval:
@@ -194,7 +108,7 @@ class Interval:
 
 
 class PeriodError(ValueError):
-    """The period has no bounds. The message explains it to the model."""
+    """The period has no bounds."""
 
 
 def compute_interval(
@@ -225,10 +139,7 @@ def compute_interval(
             first, last = _days_of_dates(period, today)
 
     if first > today:
-        raise PeriodError(
-            "The period is entirely in the future."
-            " Omit the year unless the question names it."
-        )
+        raise PeriodError("The period is entirely in the future.")
 
     end = _start_of(last + DAY, timezone)
     return Interval(_start_of(first, timezone), min(end, now), unfinished=end > now)

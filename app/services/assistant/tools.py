@@ -4,10 +4,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Annotated, Any
+from typing import Any
 from zoneinfo import ZoneInfo
-
-from pydantic import Field, TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
 from app.services.analytics.data_range import DataRange
@@ -23,14 +21,7 @@ from app.services.analytics.time_in_range import (
 )
 from app.services.assistant.durations import format_duration
 from app.services.assistant.filters import refuses_without_numbers
-from app.services.assistant.periods import (
-    PERIOD_EXAMPLES,
-    PERIOD_PARAMETERS,
-    Interval,
-    Period,
-    PeriodError,
-    compute_interval,
-)
+from app.services.assistant.periods import Interval, Period
 
 # Fewer would reveal single values. It lowers that risk but does not remove it.
 MIN_MEASUREMENTS = 4
@@ -70,72 +61,54 @@ _WHOLE_PERIODS_ONLY = (
     " report_unsupported_filter instead."
 )
 
+# The model misread periods, and nothing in its answers showed it. So it can name
+# neither a period nor a limit: the backend reads them from the question.
+_NO_ARGUMENTS = {"type": "object", "properties": {}, "additionalProperties": False}
+_PERIODS_OF_THE_QUESTION = (
+    " It takes no arguments: the periods are already taken from the question, and the"
+    " result has every one of them. first_day and last_day are the days of a period,"
+    " both included."
+)
+
 DATA_RANGE_TOOL = ToolDefinition(
     name="get_dataset_data_range",
     description=(
         "Get the times of the first and the last glucose measurement"
         " and the number of measurements. It takes no arguments."
     ),
-    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+    parameters=_NO_ARGUMENTS,
 )
 
 STATISTICS_TOOL = ToolDefinition(
     name="get_statistics",
     description=(
         "Get the mean, minimum and maximum glucose in mmol/L and the number of"
-        " measurements in one period. Call it once for each period."
-        " first_day and last_day in the result are the days of the period, both"
-        " included."
-        " If you asked for other periods before, compared_with in the result has the"
-        " differences from each of them, already calculated. higher_in is the period"
-        " with the higher value."
+        " measurements."
+        f"{_PERIODS_OF_THE_QUESTION}"
+        " If there are several, compared_with has the differences from the periods"
+        " before, already calculated. higher_in is the period with the higher value."
         f"{_WHOLE_PERIODS_ONLY}"
-        f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
-    parameters=PERIOD_PARAMETERS,
-)
-
-_LIMIT_DESCRIPTION = (
-    "{} limit of the target range in mmol/L. Pass it only if the question names it."
-    " Otherwise omit it: {} is used."
+    parameters=_NO_ARGUMENTS,
 )
 
 TIME_IN_RANGE_TOOL = ToolDefinition(
     name="get_time_in_range",
     description=(
-        "Get how long glucose was in, below and above the target range in one period,"
-        " in percent and in hours and minutes. Call it once for each period."
-        " first_day and last_day in the result are the days of the period, both"
-        " included. The percentages are shares of covered_duration, the time covered"
-        " by data. coverage_percentage is its share of the period."
+        "Get how long glucose was in, below and above the target range, in percent and"
+        " in hours and minutes."
+        f"{_PERIODS_OF_THE_QUESTION}"
+        " So are the limits of the target range. The percentages are shares of"
+        " covered_duration, the time covered by data. coverage_percentage is its share"
+        " of the period."
         " There is no value for the time outside the target range: give below and"
         " above separately."
-        " If you asked for other periods with the same limits before, compared_with in"
-        " the result has the differences between the percentages, already calculated in"
-        " percentage points. higher_in is the period with the higher percentage."
+        " If there are several periods, compared_with has the differences between the"
+        " percentages from the periods before, already calculated in percentage points."
+        " higher_in is the period with the higher percentage."
         f"{_WHOLE_PERIODS_ONLY}"
-        f" Examples of arguments: {PERIOD_EXAMPLES}."
     ),
-    parameters={
-        **PERIOD_PARAMETERS,
-        "properties": {
-            **PERIOD_PARAMETERS["properties"],
-            "lower_bound": {
-                "type": "number",
-                "exclusiveMinimum": 0,
-                "description": _LIMIT_DESCRIPTION.format(
-                    "Lower", TargetRange().lower_bound
-                ),
-            },
-            "upper_bound": {
-                "type": "number",
-                "exclusiveMinimum": 0,
-                "description": _LIMIT_DESCRIPTION.format(
-                    "Upper", TargetRange().upper_bound
-                ),
-            },
-        },
-    },
+    parameters=_NO_ARGUMENTS,
 )
 
 # It never runs: requesting it ends the work with tools. The real model tends to
@@ -145,10 +118,10 @@ UNSUPPORTED_FILTER_TOOL = ToolDefinition(
     description=(
         "Call this, and no other tool, if the question is about only some of the time"
         " in a period: a part of the day, clock times, some days of the week or the"
-        " time of an activity. Not for the last hours: the other tools have"
-        " last_hours. It takes no arguments."
+        " time of an activity. Not for the last hours, which are a whole period. It"
+        " takes no arguments."
     ),
-    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+    parameters=_NO_ARGUMENTS,
 )
 
 TOOL_DEFINITIONS = (
@@ -159,21 +132,14 @@ TOOL_DEFINITIONS = (
 )
 
 
-_PERIOD_ADAPTER: TypeAdapter[Period] = TypeAdapter(Period)
-# Strict, because values from the model are not converted or guessed.
-_LIMIT_ADAPTER: TypeAdapter[float] = TypeAdapter(
-    Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
-)
-
-
 @dataclass(frozen=True)
 class DataRangeRequest:
     """A valid request for the Data Range."""
 
 
 @dataclass(frozen=True)
-class PeriodRequest:
-    """A valid request for one period, with its bounds."""
+class RequestedPeriod:
+    """A period of the question, with its bounds."""
 
     period: Period
     # None if there is no data that the period could cover.
@@ -185,14 +151,17 @@ class PeriodRequest:
 
 
 @dataclass(frozen=True)
-class StatisticsRequest(PeriodRequest):
-    """A valid request for statistics."""
+class StatisticsRequest:
+    """A valid request for statistics of one period."""
+
+    requested: RequestedPeriod
 
 
 @dataclass(frozen=True)
-class TimeInRangeRequest(PeriodRequest):
-    """A valid request for Time in Range."""
+class TimeInRangeRequest:
+    """A valid request for Time in Range of one period."""
 
+    requested: RequestedPeriod
     target_range: TargetRange
 
 
@@ -248,23 +217,23 @@ def validate_requests(
     requests: Sequence[ToolRequest],
     *,
     allowance: int,
-    now: datetime,
-    timezone: ZoneInfo,
-    data_range: DataRange,
-) -> list[ValidRequest]:
-    """Return the requests ready to run, or raise RejectedRequestsError."""
-    valid: list[ValidRequest] = []
+    periods: Sequence[RequestedPeriod],
+    target_range: TargetRange,
+) -> list[list[ValidRequest]]:
+    """Return what to run for each request, or raise RejectedRequestsError.
+
+    A request for a period runs for all of them, so that none can be left out.
+    """
+    valid: list[list[ValidRequest]] = []
     errors: list[str | None] = []
     for request in requests:
         try:
-            valid.append(
-                _validate(request, now=now, timezone=timezone, data_range=data_range)
-            )
+            valid.append(_validate(request, periods, target_range))
             errors.append(None)
         except _RequestError as error:
             errors.append(str(error))
 
-    if len(requests) > allowance:
+    if sum(map(len, valid)) + sum(error is not None for error in errors) > allowance:
         rest = f"Too many requests: {allowance} more can run. Nothing was run."
     elif any(errors):
         rest = "This request is valid but was not run, because another one is not."
@@ -275,98 +244,42 @@ def validate_requests(
 
 
 def _validate(
-    request: ToolRequest, *, now: datetime, timezone: ZoneInfo, data_range: DataRange
-) -> ValidRequest:
+    request: ToolRequest, periods: Sequence[RequestedPeriod], target_range: TargetRange
+) -> list[ValidRequest]:
+    runs: list[ValidRequest]
     if request.name == DATA_RANGE_TOOL.name:
-        if request.arguments:
-            raise _RequestError("Invalid arguments. This tool takes no arguments.")
+        runs = [DataRangeRequest()]
+    elif request.name == STATISTICS_TOOL.name:
+        runs = [StatisticsRequest(period) for period in periods]
+    elif request.name == TIME_IN_RANGE_TOOL.name:
+        runs = [TimeInRangeRequest(period, target_range) for period in periods]
+    else:
+        names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
+        raise _RequestError(f"Unknown tool. Available tools: {names}.")
 
-        return DataRangeRequest()
-
-    if request.name == STATISTICS_TOOL.name:
-        period = _validate_period(request.arguments)
-        interval = _compute_interval(period, now, timezone, data_range)
-        return StatisticsRequest(period, interval)
-
-    if request.name == TIME_IN_RANGE_TOOL.name:
-        limits = {
-            name: value
-            for name, value in request.arguments.items()
-            if name in ("lower_bound", "upper_bound")
-        }
-        period = _validate_period(
-            {k: v for k, v in request.arguments.items() if k not in limits}
-        )
-        target_range = _validate_limits(limits)
-        interval = _compute_interval(period, now, timezone, data_range)
-        return TimeInRangeRequest(period, interval, target_range)
-
-    names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
-    raise _RequestError(f"Unknown tool. Available tools: {names}.")
-
-
-def _validate_period(arguments: dict[str, Any]) -> Period:
-    try:
-        return _PERIOD_ADAPTER.validate_python(arguments)
-    except ValidationError:
+    if request.arguments:
         raise _RequestError(
-            "Invalid arguments. period is only a name, and the other values"
-            f" are separate arguments. Examples of valid ones: {PERIOD_EXAMPLES}."
-            " n is a positive integer. start and end are MM-DD."
-        ) from None
-
-
-def _compute_interval(
-    period: Period, now: datetime, timezone: ZoneInfo, data_range: DataRange
-) -> Interval | None:
-    try:
-        return compute_interval(
-            period, now=now, timezone=timezone, data_range=data_range
-        )
-    except PeriodError as error:
-        raise _RequestError(
-            f"Invalid arguments. {error} If the question asks for exactly this,"
-            " explain it and do not use another period."
-        ) from None
-
-
-def _validate_limits(limits: dict[str, Any]) -> TargetRange:
-    try:
-        target_range = TargetRange(
-            **{
-                # The shortest decimal is what the model wrote: 3.9 is exactly 3.9.
-                name: Decimal(str(_LIMIT_ADAPTER.validate_python(value)))
-                for name, value in limits.items()
-            }
-        )
-    except ValidationError:
-        target_range = None
-
-    if target_range is None or target_range.lower_bound >= target_range.upper_bound:
-        raise _RequestError(
-            "Invalid arguments. lower_bound and upper_bound are positive numbers, and"
-            " lower_bound is below upper_bound, also if one of them is omitted and its"
-            " default is used. If the question asks for exactly these limits, explain"
-            " it and do not use others."
+            "Invalid arguments. This tool takes no arguments. Periods and limits are"
+            " taken from the question and cannot be changed."
         )
 
-    return target_range
+    return runs
 
 
-def describe_arguments(request: PeriodRequest, timezone: ZoneInfo) -> dict[str, Any]:
-    """Give the period as it was requested, the limits and the computed bounds.
+def describe_arguments(
+    requested: RequestedPeriod,
+    timezone: ZoneInfo,
+    target_range: TargetRange | None = None,
+) -> dict[str, Any]:
+    """Give the period as the question named it, the limits and the computed bounds.
 
     For dates the bounds replace the first and the last day, so that start and end
     mean the same for every period.
     """
     return {
-        **request.period.model_dump(exclude_none=True),
-        **(
-            _describe_limits(request.target_range)
-            if isinstance(request, TimeInRangeRequest)
-            else {}
-        ),
-        **_describe_bounds(request.interval, timezone),
+        **requested.period.model_dump(exclude_none=True),
+        **(_describe_limits(target_range) if target_range else {}),
+        **_describe_bounds(requested.interval, timezone),
     }
 
 
@@ -492,7 +405,6 @@ def _compare_time_in_range(
         current.statistics is None
         or other.statistics is None
         or other.statistics.measurement_count < MIN_MEASUREMENTS
-        or other.target_range != current.target_range
     ):
         return {}
 
@@ -552,9 +464,7 @@ def leave_out_refused(answer: str, tool_calls: Sequence[ToolCall]) -> list[ToolC
     """Leave out results that a refusal does not use, and comparisons with them."""
 
     def key(call: ToolCall, period: dict[str, Any]) -> tuple[Any, ...]:
-        """Tell results apart, also those for the same period with other limits."""
-        limits = call.arguments.get("lower_bound"), call.arguments.get("upper_bound")
-        return call.name, period["start"], period["end"], *limits
+        return call.name, period["start"], period["end"]
 
     period_tools = (STATISTICS_TOOL.name, TIME_IN_RANGE_TOOL.name)
     calls = [call for call in tool_calls if call.name in period_tools]
@@ -624,6 +534,11 @@ def describe_for_model(
         described["note"] = " ".join(notes)
 
     return described
+
+
+def join_for_model(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Give the results of one request, one for each period of the question."""
+    return results[0] if len(results) == 1 else {"periods": list(results)}
 
 
 def _days_of(period: dict[str, Any]) -> tuple[str | None, str | None]:
