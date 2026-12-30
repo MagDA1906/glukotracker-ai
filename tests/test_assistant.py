@@ -30,21 +30,18 @@ from app.llm.provider import (
     ToolResultMessage,
     UserMessage,
 )
-from app.services.assistant.tools import (
-    UNFINISHED_NOTE,
-    VALUES_NOTE,
-)
 from tests.assistant import (
     DATA_RANGE,
     DATASETS,
+    EXPLAIN,
     ask,
     create_dataset,
     errors_given,
+    facts_given,
     measured,
     statistics,
     time_in_range,
     together,
-    without_bounds,
 )
 from tests.llm import ScriptedProvider, UseDeadline, UseNow, UseProvider
 from tests.users import api_client, insert_user
@@ -70,13 +67,20 @@ async def test_answer_comes_with_the_tool_that_ran(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("From 1 November.")))
+    use_provider(
+        ScriptedProvider(
+            DATA_RANGE, TextAnswer("Your data covers the time {data_range}.")
+        )
+    )
 
     response = await ask(client, dataset_id)
 
     assert response.status_code == 200
     assert response.json() == {
-        "answer": "From 1 November.",
+        "answer": (
+            "Your data covers the time from 06:30 on 1 November to 21:15 on"
+            " 5 December 2026."
+        ),
         "tool_calls": [
             {
                 "name": "get_dataset_data_range",
@@ -96,11 +100,12 @@ async def test_empty_dataset_has_a_data_range_without_times(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("There is no data.")))
+    use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
 
     response = await ask(client, dataset_id)
 
     assert response.status_code == 200
+    assert response.json()["answer"] == "Your data: there are no measurements."
     assert response.json()["tool_calls"][0]["result"] == {
         "first_measurement_at": None,
         "last_measurement_at": None,
@@ -116,7 +121,7 @@ async def test_time_that_does_not_exist_in_the_time_zone_is_given_in_utc(
     dataset_id = await create_dataset(
         client, [{"measured_at": "0001-01-01T00:00:00Z", "value": "5.40"}]
     )
-    use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("Done")))
+    use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
 
     response = await ask(client, dataset_id, timezone="America/New_York")
 
@@ -130,24 +135,23 @@ async def test_tool_calls_show_what_ran_and_not_what_the_model_claims(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    claim = "I ran get_dataset_data_range and get_statistics."
-    use_provider(ScriptedProvider(DATA_RANGE, TextAnswer(claim)))
+    claim = TextAnswer("{data_range}: I ran the tools for data and statistics.")
+    use_provider(ScriptedProvider(DATA_RANGE, claim))
 
     response = await ask(client, dataset_id)
 
     assert response.status_code == 200
-    assert response.json()["answer"] == claim
+    assert "statistics" in response.json()["answer"]
     [tool_call] = response.json()["tool_calls"]
     assert tool_call["name"] == "get_dataset_data_range"
 
 
 @pytest.mark.anyio
-async def test_model_receives_the_context_and_tool_results(
+async def test_model_receives_the_question_and_the_meaning_of_results(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("Done")))
-    before = datetime.now(UTC)
+    provider = use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
 
     response = await ask(
         client,
@@ -168,27 +172,20 @@ async def test_model_receives_the_context_and_tool_results(
         "get_time_in_range",
     ]
 
-    # Times are given in the User's time zone: the model must not convert them.
-    assert "Asia/Tokyo" in system.content
-    assert "2026-11-01T15:30:00+09:00" in system.content
-    assert "2026-12-06T06:15:00+09:00" in system.content
-    current = re.search(r"Current time: (\S+)", system.content)
-    assert current is not None
-    now = datetime.fromisoformat(current[1])
-    assert now.utcoffset() == timedelta(hours=9)
-    assert before - timedelta(seconds=1) <= now <= datetime.now(UTC)
-
-    # The model sees the same result as the client.
     request, result = second_messages[2:]
     assert request == DATA_RANGE
     assert isinstance(result, ToolResultMessage)
     assert result.tool_name == "get_dataset_data_range"
-    assert json.loads(result.content) == response.json()["tool_calls"][0]["result"]
-    assert json.loads(result.content) == {
+    assert facts_given([result]).keys() == {"data_range"}
+    # The times are for the client only, in the User's time zone.
+    assert response.json()["tool_calls"][0]["result"] == {
         "first_measurement_at": "2026-11-01T15:30:00+09:00",
         "last_measurement_at": "2026-12-06T06:15:00+09:00",
         "measurement_count": 3,
     }
+    assert response.json()["answer"] == (
+        "Ваши данные: с 15:30 1 ноября до 06:15 6 декабря 2026 года."
+    )
 
 
 # What a question about the average asks for.
@@ -209,7 +206,7 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
         client,
         [*MEASUREMENTS, {"measured_at": "2026-11-20T12:00:00Z", "value": "6.25"}],
     )
-    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("7.4")))
+    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(
         client, dataset_id, question="My average", timezone="Asia/Tokyo"
@@ -238,20 +235,12 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
             "result": result,
         }
     ]
-    given = provider.calls[1][0][-1]
-    assert isinstance(given, ToolResultMessage)
-    assert given.tool_name == "get_statistics"
-    assert json.loads(given.content) == {
-        "first_day": "2026-11-01",
-        "last_day": "2026-12-06",
-        "timezone": "Asia/Tokyo",
-        "mean": 7.4,
-        "minimum": 4.2,
-        "maximum": 11.8,
-        "measurement_count": 4,
-        # Only for the model: a rule next to the values, which it follows better.
-        "note": VALUES_NOTE,
-    }
+    # Only the value of the question, and the days of the period.
+    assert facts_given(provider.calls[1][0]).keys() == {"p1", "p1_mean"}
+    assert response.json()["answer"] == (
+        "The period: 1 November – 6 December 2026. For 1 November – 6 December 2026:"
+        " the average was 7.4 mmol/L."
+    )
 
 
 @pytest.mark.anyio
@@ -261,7 +250,7 @@ async def test_half_is_rounded_up(client: AsyncClient, use_provider: UseProvider
     dataset_id = await create_dataset(
         client, measured(*zip(moments, values, strict=True))
     )
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(client, dataset_id, question="My average")
 
@@ -282,7 +271,7 @@ async def test_two_periods_are_compared_at_the_same_now(
     older = (now - timedelta(hours=25), "15.00")
     dataset_id = await create_dataset(client, measured(older, *recent))
     day, week = {"period": "last_hours", "n": 24}, {"period": "last_days", "n": 7}
-    use_provider(ScriptedProvider(STATISTICS, STATISTICS, TextAnswer("Done")))
+    use_provider(ScriptedProvider(STATISTICS, STATISTICS, EXPLAIN))
 
     response = await ask(
         client,
@@ -341,7 +330,7 @@ async def test_backend_calculates_the_difference_between_periods(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(
         client,
@@ -379,12 +368,11 @@ async def test_backend_calculates_the_difference_between_periods(
         }
     ]
     # One request gives both periods, so the model cannot leave one out.
-    request, given = provider.calls[-1][0][2:]
-    assert request == STATISTICS
-    assert isinstance(given, ToolResultMessage)
-    first, second = json.loads(given.content)["periods"]
-    assert (first["mean"], second["mean"]) == (6.5, 8.3)
-    assert second["compared_with"] == [{**days, **differences(in_november)}]
+    facts = facts_given(provider.calls[-1][0])
+    assert facts.keys() == {"p1", "p1_mean", "p2", "p2_mean", "p1_mean_than_p2"}
+    # The direction without the amount.
+    assert "in October is lower than in November" in facts["p1_mean_than_p2"]
+    assert "the average was 1.7 mmol/L lower than for" in response.json()["answer"]
 
 
 @pytest.mark.anyio
@@ -392,7 +380,7 @@ async def test_each_period_is_compared_once_with_every_earlier_one(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(
         client,
@@ -436,12 +424,13 @@ async def test_higher_period_is_named_even_if_the_rounded_values_are_equal(
     dataset_id = await create_dataset(
         client, measured(*zip(moments, ["8.34"] * 4 + ["8.25"] * 4, strict=True))
     )
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(client, dataset_id, question=compare("October", "November"))
 
     october, november = (call["result"] for call in response.json()["tool_calls"])
     assert october["mean"] == november["mean"] == 8.3
+    assert "0.1 mmol/L higher than" in response.json()["answer"]
     [comparison] = november["compared_with"]
     assert comparison["mean"] == {
         "difference": 0.1,
@@ -460,13 +449,13 @@ async def test_withheld_values_are_not_revealed_by_a_difference(
     client: AsyncClient, use_provider: UseProvider, months: tuple[str, str]
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER[:3]))
-    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(client, dataset_id, question=compare(*months))
 
     assert response.status_code == 200
     assert "compared_with" not in response.text
-    assert "compared_with" not in str(provider.calls[-1][0][2:])
+    assert not [name for name in facts_given(provider.calls[-1][0]) if "than" in name]
 
 
 @pytest.mark.anyio
@@ -479,7 +468,7 @@ async def test_too_few_measurements_give_no_values(
     # Neither of these lifts the count to 4.
     outside = [(now - timedelta(hours=25), "5.55"), (now + timedelta(hours=1), "5.55")]
     dataset_id = await create_dataset(client, measured(*inside, *outside))
-    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("Not enough data")))
+    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(client, dataset_id, question="My average in the last 1 day")
 
@@ -487,9 +476,9 @@ async def test_too_few_measurements_give_no_values(
     [tool_call] = response.json()["tool_calls"]
     # Equal dicts: the other fields are absent, not null.
     assert values(tool_call) == {"measurement_count": count, "insufficient_data": True}
-    given = provider.calls[1][0][-1]
-    assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == without_bounds(tool_call["result"])
+    assert facts_given(provider.calls[1][0]).keys() == {"p1", "p1_too_few"}
+    noun = "measurement" if count == 1 else "measurements"
+    assert f"{count} {noun}, too few to calculate" in response.json()["answer"]
 
 
 @pytest.mark.anyio
@@ -497,7 +486,7 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer("No data")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(client, dataset_id, question="My average")
 
@@ -556,9 +545,7 @@ async def test_model_cannot_choose_a_period(
     dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
     [request] = valid.requests
     invalid = ToolRequest(request.name, request.arguments | arguments)
-    provider = use_provider(
-        ScriptedProvider(ToolRequests((invalid,)), valid, TextAnswer("Done"))
-    )
+    provider = use_provider(ScriptedProvider(ToolRequests((invalid,)), valid, EXPLAIN))
 
     response = await ask(client, dataset_id, question=f"{asked} с начала месяца?")
 
@@ -574,24 +561,44 @@ async def test_model_cannot_choose_a_period(
 
 
 @pytest.mark.anyio
-async def test_model_is_told_the_periods_and_limits_of_the_question(
-    client: AsyncClient, use_provider: UseProvider
+@pytest.mark.parametrize(
+    ("question", "choice"),
+    [
+        (
+            "Compare my average, minimum and maximum",
+            statistics("mean", "minimum", "maximum"),
+        ),
+        (
+            "Compare my time above 8.5 in hours and in percent",
+            time_in_range(["above_range"], ["percentage", "duration"]),
+        ),
+    ],
+    ids=["statistics", "time in range"],
+)
+async def test_model_never_sees_a_value_a_date_or_a_limit(
+    client: AsyncClient, use_provider: UseProvider, question: str, choice: ToolRequests
 ):
-    dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(ToolRequests((UNSUPPORTED_FILTER,))))
-
-    await ask(
-        client,
-        dataset_id,
-        question="How long was I above 8 in November and in the last 7 days?",
+    dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
+    provider = use_provider(
+        ScriptedProvider(choice, TextAnswer("It is good."), EXPLAIN)
     )
 
-    instructions = provider.calls[0][0][0]
-    assert isinstance(instructions, SystemMessage)
-    assert (
-        'Periods of the question: [{"period": "month", "month": 11},'
-        ' {"period": "last_days", "n": 7}]\nTarget range: 3.9 to 8 mmol/L'
-    ) in instructions.content
+    response = await ask(
+        client, dataset_id, question=f"{question} in October 2025 and November 2025"
+    )
+
+    assert response.status_code == 200
+    instructions, _, *exchange = provider.calls[-1][0]
+    given = [
+        message.content
+        for message in (instructions, *exchange)
+        if isinstance(message, SystemMessage | ToolResultMessage | UserMessage)
+    ]
+    # The instructions, the facts and the correction.
+    assert len(given) == 3
+    # The only digits are the numbers of the periods in the references.
+    text = re.sub(r"(?<![a-z0-9])p[12](?![0-9])|_p2(?![0-9])", "", " ".join(given))
+    assert not re.search(r"\d", text)
 
 
 @pytest.mark.anyio
@@ -613,6 +620,35 @@ async def test_model_is_told_the_language_of_the_question(
     assert f"Language of the question and of the answer: {language}" in (
         instructions.content
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "told"),
+    [
+        ("My average in the last 7 days", ['call p1 only "for {p1}"']),
+        ("Средний сахар за последние 7 дней", ['call p1 only "за {p1}"']),
+        ("Compare my average in November and the last 7 days", ['p2 only "for {p2}"']),
+        ("My average last week", []),
+    ],
+)
+async def test_model_is_told_how_to_call_a_period_with_a_number_in_its_name(
+    client: AsyncClient, use_provider: UseProvider, question: str, told: list[str]
+):
+    dataset_id = await create_dataset(client)
+    provider = use_provider(ScriptedProvider(ToolRequests((UNSUPPORTED_FILTER,))))
+
+    await ask(client, dataset_id, question=question)
+
+    instructions = provider.calls[0][0][0]
+    assert isinstance(instructions, SystemMessage)
+    lines = [
+        line
+        for line in instructions.content.splitlines()
+        if line.startswith("Name of a period:")
+    ]
+    assert len(lines) == len(told)
+    assert all(name in line for name, line in zip(told, lines, strict=True))
 
 
 @pytest.mark.anyio
@@ -720,7 +756,7 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
             {"measured_at": "2025-10-31T23:00:00Z", "value": "15.00"},
         ],
     )
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer("6.5")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(
         client, dataset_id, question=question, timezone="Europe/Berlin"
@@ -749,25 +785,22 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("question", "note"),
+    ("question", "unfinished"),
     [
-        ("My average this month", {"note": UNFINISHED_NOTE}),
+        ("My average this month", True),
         # The end day has not finished anywhere, whatever the time of the test.
-        ("My average from 1 January to 31 December", {"note": UNFINISHED_NOTE}),
-        ("My average this year", {"note": UNFINISHED_NOTE}),
+        ("My average from 1 January to 31 December", True),
+        ("My average this year", True),
         # Counted back from now, so there is nothing left of them.
-        ("My average in the last 5 hours", {}),
-        ("My average in the last 2 months", {}),
+        ("My average in the last 5 hours", False),
+        ("My average in the last 2 months", False),
     ],
 )
-async def test_unfinished_period_ends_now_and_its_last_day_is_today(
-    client: AsyncClient,
-    use_provider: UseProvider,
-    question: str,
-    note: dict[str, str],
+async def test_unfinished_period_ends_now_and_the_answer_says_so(
+    client: AsyncClient, use_provider: UseProvider, question: str, unfinished: bool
 ):
     dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
     before = datetime.now(UTC)
 
     response = await ask(client, dataset_id, question=question, timezone="Asia/Tokyo")
@@ -784,21 +817,16 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
     # The client sees the same bounds in both places.
     for bound in ("start", "end"):
         assert result[bound] == tool_call["arguments"][bound]
-    # The model does not see end, and often did not compare last_day with today.
-    messages, _ = provider.calls[1]
-    instructions, given = messages[0], messages[-1]
-    assert isinstance(given, ToolResultMessage)
-    assert json.loads(given.content) == without_bounds(result) | note
-    assert "note" not in result
-    assert isinstance(instructions, SystemMessage)
-    assert "says that the period has not finished yet, say so" in instructions.content
-    # The days alone would present the last 5 hours as a whole day.
-    assert "they are not whole days" in instructions.content
+    assert (
+        "the period has not finished yet" in response.json()["answer"]
+    ) is unfinished
+    meaning = facts_given(provider.calls[1][0])["p1"]
+    assert ("has not finished yet" in meaning) is unfinished
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("now", "timezone", "period", "start", "end", "last_day"),
+    ("now", "timezone", "period", "start", "end", "last_day", "dates"),
     [
         (
             "2026-12-26T10:30:00+00:00",
@@ -807,6 +835,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-12-14T00:00:00+01:00",
             "2026-12-21T00:00:00+01:00",
             "2026-12-20",
+            "14–20 December 2026",
         ),
         # The first moment after that week. In UTC it is still Sunday.
         (
@@ -816,6 +845,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-12-14T00:00:00+01:00",
             "2026-12-21T00:00:00+01:00",
             "2026-12-20",
+            "14–20 December 2026",
         ),
         # The week ends in the next year.
         (
@@ -825,6 +855,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-12-28T00:00:00-05:00",
             "2027-01-04T00:00:00-05:00",
             "2027-01-03",
+            "28 December 2026 – 3 January 2027",
         ),
         # Clocks went forward on the last day.
         (
@@ -834,6 +865,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-03-23T00:00:00+01:00",
             "2026-03-30T00:00:00+02:00",
             "2026-03-29",
+            "23–29 March 2026",
         ),
         (
             "2026-12-26T10:30:00+00:00",
@@ -842,6 +874,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-11-01T00:00:00+01:00",
             "2026-12-01T00:00:00+01:00",
             "2026-11-30",
+            "1–30 November 2026",
         ),
         (
             "2026-12-26T10:30:00+00:00",
@@ -850,6 +883,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2025-01-01T00:00:00+01:00",
             "2026-01-01T00:00:00+01:00",
             "2025-12-31",
+            "1 January – 31 December 2025",
         ),
         # Midnight: today has begun, although nothing of it is over.
         (
@@ -859,6 +893,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
             "2026-12-21T00:00:00+01:00",
             "2026-12-21T00:00:00+01:00",
             "2026-12-21",
+            "21 December 2026, the period has not finished yet",
         ),
     ],
     ids=[
@@ -871,7 +906,7 @@ async def test_unfinished_period_ends_now_and_its_last_day_is_today(
         "midnight",
     ],
 )
-async def test_model_is_given_the_days_that_the_period_includes(
+async def test_answer_has_the_days_that_the_period_includes(
     client: AsyncClient,
     use_provider: UseProvider,
     use_now: UseNow,
@@ -881,10 +916,11 @@ async def test_model_is_given_the_days_that_the_period_includes(
     start: str,
     end: str,
     last_day: str,
+    dates: str,
 ):
     use_now(now)
     dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(STATISTICS, TextAnswer("Done")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(
         client, dataset_id, question=f"My average {period}", timezone=timezone
@@ -901,21 +937,8 @@ async def test_model_is_given_the_days_that_the_period_includes(
         "measurement_count": 0,
         "insufficient_data": True,
     }
-    messages, _ = provider.calls[1]
-    instructions, given = messages[0], messages[-1]
-    assert isinstance(given, ToolResultMessage)
-    # Without end: the model named its day, which is not included, as the last one.
-    assert json.loads(given.content) == {
-        "first_day": start[:10],
-        "last_day": last_day,
-        "timezone": timezone,
-        "measurement_count": 0,
-        "insufficient_data": True,
-        # Not for the last week on Monday 00:00, although it ends now too.
-        **({"note": UNFINISHED_NOTE} if period == "today" else {}),
-    }
-    assert isinstance(instructions, SystemMessage)
-    assert "from first_day to last_day, both included" in instructions.content
+    # Not that last week has not finished on Monday 00:00, although it ends now too.
+    assert response.json()["answer"].startswith(f"The period: {dates}. For")
 
 
 FOUR_MEASUREMENTS = [*MEASUREMENTS, {"measured_at": "2026-11-20T12:00Z", "value": "6"}]
@@ -992,53 +1015,17 @@ async def test_filter_reported_by_the_model_leaves_no_values(
 
 
 @pytest.mark.anyio
-async def test_refusal_in_the_words_of_the_model_leaves_no_values(
+async def test_refusal_in_the_words_of_the_model_is_not_returned(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
     # The real model did this, although it had a tool to report the filter.
-    refusal = "Such a filter is not supported."
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer(refusal)))
+    refusal = TextAnswer("Such a filter is not supported.")
+    use_provider(ScriptedProvider(STATISTICS, refusal, refusal))
 
     response = await ask(client, dataset_id, question="My average")
 
-    assert response.status_code == 200
-    assert response.json() == {"answer": refusal, "tool_calls": []}
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("numbers", "months", "compared"),
-    [
-        ("The mean is 5.0 mmol/L.", [9], False),
-        # The comparison with September is left out together with September.
-        ("The mean is 9.0 mmol/L.", [10], False),
-        ("The mean rose by 4.0 mmol/L.", [9, 10], True),
-    ],
-)
-async def test_partial_refusal_keeps_only_the_results_it_uses(
-    client: AsyncClient,
-    use_provider: UseProvider,
-    numbers: str,
-    months: list[int],
-    compared: bool,
-):
-    dataset_id = await create_dataset(
-        client,
-        [
-            {"measured_at": f"2025-{month}-0{day}T12:00:00Z", "value": value}
-            for month, value in [("09", "5.00"), ("10", "9.00")]
-            for day in range(1, 5)
-        ],
-    )
-    answer = f"{numbers} The other filter is not supported."
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer(answer)))
-
-    response = await ask(client, dataset_id, question=compare("September", "October"))
-
-    tool_calls = response.json()["tool_calls"]
-    assert [call["arguments"]["month"] for call in tool_calls] == months
-    assert ("compared_with" in tool_calls[-1]["result"]) is compared
+    assert response.status_code == 502
 
 
 @pytest.mark.anyio
@@ -1055,7 +1042,7 @@ async def test_model_is_told_twice_to_report_a_filter(
     assert isinstance(messages[0], SystemMessage)
     # "Activity" is there because it gave values for the whole month to a question
     # about the time at work.
-    rule = "only some of the time in such a period"
+    rule = "only some of the time in a period"
     assert rule in messages[0].content
     assert "an activity" in messages[0].content
     assert "report_unsupported_filter" in messages[0].content
@@ -1064,91 +1051,12 @@ async def test_model_is_told_twice_to_report_a_filter(
     assert "report_unsupported_filter" in statistics_tool.description
 
 
-OWN_NUMBER = "The mean is 7.3, its half is 3.7, and the spread is 7.6 mmol/L."
-
-
-@pytest.mark.anyio
-async def test_answer_with_a_number_of_the_model_is_written_again(
-    client: AsyncClient, use_provider: UseProvider
-):
-    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
-    corrected = "The mean is 7.3 mmol/L."
-    provider = use_provider(
-        ScriptedProvider(STATISTICS, TextAnswer(OWN_NUMBER), TextAnswer(corrected))
-    )
-
-    response = await ask(client, dataset_id, question="My average")
-
-    assert response.status_code == 200
-    assert response.json()["answer"] == corrected
-    assert response.json()["tool_calls"][0]["result"]["mean"] == 7.3
-    messages, _ = provider.calls[2]
-    assert messages[-2] == TextAnswer(OWN_NUMBER)
-    correction = messages[-1]
-    assert isinstance(correction, UserMessage)
-    # Only the wrong numbers are named.
-    assert "these numbers: 3.7, 7.6." in correction.content
-    assert "in the language of the question" in correction.content
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "script",
-    [
-        [STATISTICS, *[TextAnswer(OWN_NUMBER)] * 2],
-        # Tools can run again after the correction, but there is only one.
-        [STATISTICS, TextAnswer(OWN_NUMBER), STATISTICS, TextAnswer(OWN_NUMBER)],
-        # The fourth call is the last one, so nothing can be corrected.
-        [*[STATISTICS] * 3, TextAnswer(OWN_NUMBER)],
-    ],
-    ids=["twice", "with a tool in between", "in the last model call"],
-)
-async def test_answer_with_numbers_of_the_model_is_never_returned(
-    client: AsyncClient,
-    use_provider: UseProvider,
-    logged: Callable[[], str],
-    script: list[TextAnswer | ToolRequests],
-):
-    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(*script, TextAnswer("Late")))
-
-    response = await ask(client, dataset_id, question="My average")
-
-    assert response.status_code == 502
-    assert response.json() == {"detail": "Language model gave no usable answer"}
-    assert len(provider.calls) == len(script)
-    text = logged()
-    assert "Answer rejected: numbers=2" in text
-    assert "Question failed: stage=numbers error=OwnNumbersError" in text
-    # They are health data, even if they are wrong.
-    assert "7.6" not in text
-
-
-@pytest.mark.anyio
-async def test_answer_may_repeat_numbers_the_model_was_given(
-    client: AsyncClient, use_provider: UseProvider
-):
-    dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
-    # The limit is from the question.
-    answer = "There are 4 measurements. I cannot tell how many were above 9.5 mmol/L."
-    provider = use_provider(
-        ScriptedProvider(
-            time_in_range(["above_range"], ["percentage"]), TextAnswer(answer)
-        )
-    )
-
-    response = await ask(client, dataset_id, question="How often was I above 9.5?")
-
-    assert response.json()["answer"] == answer
-    assert len(provider.calls) == 2
-
-
 @pytest.mark.anyio
 async def test_year_that_was_not_named_is_not_in_the_arguments(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(STATISTICS, TextAnswer("No data")))
+    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
 
     response = await ask(client, dataset_id, question="My average in January")
 
@@ -1185,9 +1093,7 @@ async def test_model_receives_no_identifiers_names_or_glucose_values(
     connection: AsyncConnection, use_provider: UseProvider
 ):
     user_id = await insert_user(connection)
-    provider = use_provider(
-        ScriptedProvider(together(DATA_RANGE, STATISTICS), TextAnswer("Done"))
-    )
+    provider = use_provider(ScriptedProvider(together(DATA_RANGE, STATISTICS), EXPLAIN))
     async with api_client(user_id) as client:
         dataset_id = await create_dataset(client, MEASUREMENTS, name="Ada's sensor")
         question = "My average, and what period does my data cover?"
@@ -1204,6 +1110,7 @@ async def test_model_receives_no_identifiers_names_or_glucose_values(
     assert user_id.hex not in given
     for measurement in MEASUREMENTS:
         assert measurement["value"] not in given
+        assert measurement["measured_at"][:10] not in given
 
 
 @pytest.mark.anyio
@@ -1310,7 +1217,7 @@ async def test_fourth_model_call_can_still_answer(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(*[DATA_RANGE] * 3, TextAnswer("Done")))
+    use_provider(ScriptedProvider(*[DATA_RANGE] * 3, EXPLAIN))
 
     response = await ask(client, dataset_id)
 
@@ -1350,7 +1257,7 @@ async def test_model_can_correct_invalid_requests(
     dataset_id = await create_dataset(client)
     valid = DATA_RANGE.requests[0]
     requests = ToolRequests((valid, invalid))
-    provider = use_provider(ScriptedProvider(requests, DATA_RANGE, TextAnswer("Done")))
+    provider = use_provider(ScriptedProvider(requests, DATA_RANGE, EXPLAIN))
 
     response = await ask(client, dataset_id)
 
@@ -1371,7 +1278,7 @@ def data_ranges(size: int) -> ToolRequests:
 @pytest.mark.anyio
 async def test_eight_tools_can_run(client: AsyncClient, use_provider: UseProvider):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(data_ranges(5), data_ranges(3), TextAnswer("Done")))
+    use_provider(ScriptedProvider(data_ranges(5), data_ranges(3), EXPLAIN))
 
     response = await ask(client, dataset_id)
 
@@ -1396,7 +1303,7 @@ async def test_requests_over_the_allowance_do_not_run(
     # Without any result there would be no answer.
     after = [] if ran else [DATA_RANGE]
     provider = use_provider(
-        ScriptedProvider(*before, data_ranges(rejected), *after, TextAnswer("Done"))
+        ScriptedProvider(*before, data_ranges(rejected), *after, EXPLAIN)
     )
 
     response = await ask(client, dataset_id)
@@ -1415,9 +1322,7 @@ async def test_every_period_uses_the_allowance(
 ):
     dataset_id = await create_dataset(client)
     provider = use_provider(
-        ScriptedProvider(
-            ToolRequests(STATISTICS.requests * 2), STATISTICS, TextAnswer("Done")
-        )
+        ScriptedProvider(ToolRequests(STATISTICS.requests * 2), STATISTICS, EXPLAIN)
     )
 
     response = await ask(
@@ -1436,7 +1341,7 @@ async def test_rejected_requests_use_no_tool_allowance(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(data_ranges(9), data_ranges(8), TextAnswer("Done")))
+    use_provider(ScriptedProvider(data_ranges(9), data_ranges(8), EXPLAIN))
 
     response = await ask(client, dataset_id)
 
@@ -1553,7 +1458,7 @@ async def test_no_transaction_is_open_while_the_model_works(
         # Every transaction of a request is a savepoint on the test connection.
         open_transactions.append(connection.in_nested_transaction())
 
-    use_provider(ScriptedProvider(DATA_RANGE, TextAnswer("Done"), on_call=look))
+    use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN, on_call=look))
 
     assert (await ask(client, dataset_id)).status_code == 200
     assert open_transactions == [False, False]
@@ -1580,7 +1485,7 @@ async def test_model_gets_its_thinking_back_between_the_calls_of_a_question(
     dataset_id = await create_dataset(client, MEASUREMENTS)
     bodies = [
         ollama_call("get_dataset_data_range"),
-        ollama_body({"content": "From 1 November."}),
+        ollama_body({"content": "Your data: {data_range}."}),
     ]
     sent: list[Request] = []
 
@@ -1609,7 +1514,7 @@ def assert_nothing_private(text: str) -> None:
     assert "PRIVATE" not in text
     assert "13.7" not in text
     assert "November" not in text
-    # The Data Range is a tool result and a part of the instructions.
+    # The Data Range is a result as well.
     assert "2026-11-01" not in text
     assert "2026-12-05" not in text
 
@@ -1623,7 +1528,7 @@ async def test_logs_of_an_answer_show_the_work_and_nothing_private(
         ollama_call("PRIVATE-TOOL"),
         ollama_call("get_time_in_range", parts=["PRIVATE-ARGUMENT"]),
         TIME_ABOVE,
-        ollama_body({"content": "PRIVATE-ANSWER"}),
+        ollama_body({"content": "In November ({p1}) there are {p1_too_few}."}),
     ]
     use_provider(ollama(lambda request: Response(200, json=bodies.pop(0))))
 

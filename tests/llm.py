@@ -5,13 +5,16 @@ from typing import Protocol
 
 from app.llm.provider import LLMProvider, LLMResult, Message, ToolDefinition
 
+# Writes its result from what the provider is given.
+Writer = Callable[[Sequence[Message]], LLMResult]
+
 
 class ScriptedProvider:
     """Returns or raises the scripted results in order and keeps what it was given."""
 
     def __init__(
         self,
-        *script: LLMResult | Exception,
+        *script: LLMResult | Exception | Writer,
         on_call: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.script = list(script)
@@ -29,7 +32,7 @@ class ScriptedProvider:
         step = self.script.pop(0)
         if isinstance(step, Exception):
             raise step
-        return step
+        return step(messages) if callable(step) else step
 
 
 class UseProvider(Protocol):

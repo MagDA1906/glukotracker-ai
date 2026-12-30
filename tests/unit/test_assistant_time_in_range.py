@@ -6,9 +6,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.services.analytics.time_in_range import TargetRange, calculate_time_in_range
-from app.services.assistant.durations import format_duration
 from app.services.assistant.periods import Interval
-from app.services.assistant.tools import PeriodTimeInRange, describe_time_in_range
+from app.services.assistant.tools import (
+    PeriodTimeInRange,
+    describe_time_in_range,
+    format_duration,
+)
 
 
 def moment(time: str) -> datetime:

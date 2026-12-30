@@ -8,11 +8,11 @@ class ModelCallsUsedUpError(LLMError):
     stage = "limits"
 
 
-class OwnNumbersError(LLMError):
-    """The answer has numbers that the backend did not give to the model."""
+class ExplanationError(LLMError):
+    """The answer breaks a rule for what may be said about the facts."""
 
     message = "Language model gave no usable answer"
-    stage = "numbers"
+    stage = "explanation"
 
 
 class NoResultError(LLMError):
