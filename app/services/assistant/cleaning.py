@@ -15,10 +15,10 @@ from app.services.assistant.facts import (
 from app.services.assistant.period_names import is_same, match_named_period
 from app.services.assistant.periods import (
     Dates,
-    LastDays,
-    LastMonths,
-    LastWeeks,
     Night,
+    PastDays,
+    PastMonths,
+    PastWeeks,
     Period,
     WholeYear,
 )
@@ -32,12 +32,22 @@ _FORMATTING = re.compile(
 _REPEATED_UNIT = re.compile(
     r"\{(?P<name>[a-z_]+)\}(?P<unit> ?(?:%|mmol/L|ммоль/л))(?!\w)"
 )
+# {too_few} is "2 measurements", but the model wrote "{too_few} measurements" and, as if
+# it was a share, "{too_few} of the period".
+_NEEDLESS_AFTER_COUNT = re.compile(
+    rf"(?<={{{FactKind.TOO_FEW}}})(?: (?:measurements?|измерени[йяе])(?!\w))?"
+    r"(?: (?:of|in|for) the period(?!\w)| периода(?!\w))?",
+    re.IGNORECASE,
+)
 _DATES = f"{{{FactKind.PERIOD}}}"
 _WORD = re.compile(r"\w+")
 # Not "of" or "before", which would mean something else before a reference.
 _BEGINNING = re.compile(
     r"\b(?:in|for|on|over|during|from|within|за|в|во|с|со|на|ночью) ", re.IGNORECASE
 )
+
+# The name of a kind in the tool. The reference has what the model means by it.
+_KIND = re.compile(r"\bpast_(?:hours|days|weeks|months|years)\b(?: \(\{period\}\))?")
 
 # "За за {period}" and "за период за {period}", because it was told to write the last
 # two words.
@@ -55,7 +65,7 @@ _NEEDLESS_IN = re.compile(
 # "For last week" about the last 7 days, which is another period without "the". It gives
 # way to the reference as well.
 _SHORT_NAME = re.compile(r"\b(for|over|in) (?=last (?:week|month|year)\b)", re.I)
-_COUNTED_BACK = LastDays | LastWeeks | LastMonths
+_COUNTED_BACK = PastDays | PastWeeks | PastMonths
 
 
 def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
@@ -76,11 +86,14 @@ def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
 
     text = _FORMATTING.sub(lambda match: match["braces"] or "", text)
     text = _REPEATED_UNIT.sub(without_unit, text)
+    text = _NEEDLESS_AFTER_COUNT.sub("", text)
     if isinstance(period, _COUNTED_BACK):
         text = _SHORT_NAME.sub(r"\1 the ", text)
     if FactKind.PERIOD in facts and _DATES not in text:
         text = _add_dates(text, period)
     if is_named_by_reference(period):
+        # "For past_months", because it was told not to write "the last 3 months".
+        text = _KIND.sub(_DATES, text)
         text = _leave_out_name(text, period, russian=russian)
         text = _DOUBLED.sub(_leave_out_first, text)
     text = _NEEDLESS_IN.sub(_leave_out_in, text)

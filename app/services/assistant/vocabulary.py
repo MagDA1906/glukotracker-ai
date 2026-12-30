@@ -107,13 +107,13 @@ _N = rf"[0-9]{{1,9}}|{'|'.join(_NUMBERS)}"
 
 # The kind of period and how many of its units each unit is.
 _UNITS = {
-    "hour": ("last_hours", 1, r"hours?|hrs?|h|час(?:а|ов)?|ч"),
-    "day": ("last_days", 1, r"days?|день|дня|дней|суток"),
-    "day_and_night": ("last_hours", 24, r"сутки"),
-    "week": ("last_weeks", 1, r"weeks?|недел[юиья]"),
-    "half": ("last_months", 6, r"полгода"),
-    "month": ("last_months", 1, r"months?|месяц(?:а|ев)?"),
-    "year": ("last_months", 12, r"years?|год|года|лет"),
+    "hour": ("past_hours", 1, r"hours?|hrs?|h|час(?:а|ов)?|ч"),
+    "day": ("past_days", 1, r"days?|день|дня|дней|суток"),
+    "day_and_night": ("past_hours", 24, r"сутки"),
+    "week": ("past_weeks", 1, r"weeks?|недел[юиья]"),
+    "half": ("past_months", 6, r"полгода"),
+    "month": ("past_months", 1, r"months?|месяц(?:а|ев)?"),
+    "year": ("past_months", 12, r"years?|год|года|лет"),
 }
 _UNIT = "|".join(f"(?P<{unit}>{words})" for unit, (_, _, words) in _UNITS.items())
 
@@ -289,7 +289,7 @@ def _calendar_patterns() -> list[tuple[str, str]]:
     }
     feminine = {
         "this": (r"эту|текущую", r"этой|текущей", r"эта|текущая", r"этой|текущей"),
-        "previous": (
+        "last": (
             r"прошлую|предыдущую",
             r"прошлой|предыдущей",
             r"прошлая|предыдущая",
@@ -298,7 +298,7 @@ def _calendar_patterns() -> list[tuple[str, str]]:
     }
     masculine = {
         "this": (r"этот|текущий", r"этом|текущем", r"этот|текущий", r"этим|текущим"),
-        "previous": (
+        "last": (
             r"прошлый|предыдущий",
             r"прошлом|предыдущем",
             r"прошлый|предыдущий",
@@ -308,7 +308,7 @@ def _calendar_patterns() -> list[tuple[str, str]]:
     calendar = r"(?:календарн\w+ )?"
     for unit, forms in units.items():
         adjectives = feminine if unit == "week" else masculine
-        for kind in ("this", "previous"):
+        for kind in ("this", "last"):
             # "с" only with the instrumental: "с прошлой недели" is "since last week".
             prepositions = ("за", "на|в", "", "с|со")
             for preposition, adjective, noun in zip(
@@ -327,7 +327,7 @@ def _calendar_patterns() -> list[tuple[str, str]]:
             # "С прошлой недели" is left with its "с", which makes it unclear.
             genitive = {
                 "this": "этой|текущей|этого|текущего",
-                "previous": "прошлой|предыдущей|прошлого|предыдущего",
+                "last": "прошлой|предыдущей|прошлого|предыдущего",
             }
             patterns += [
                 (
@@ -356,7 +356,7 @@ def _calendar_patterns() -> list[tuple[str, str]]:
             (
                 rf"{_IN}(?:last|(?:the )?previous|(?:the )?(?:last|previous) calendar)"
                 rf"(?: calendar)? {unit}",
-                f"previous_{unit}",
+                f"last_{unit}",
             ),
         ]
 
@@ -410,7 +410,7 @@ PERIODS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], dict[str, Any]]]]
         (rf"{_IN}(?:the (?:last|past)|past) (?:{_UNIT})", _read_last),
         (
             rf"{_IN}(?:the )?(?:last|past) half(?: a)? year|(?:for|over) half a year",
-            lambda _: {"kind": "last_months", "n": 6},
+            lambda _: {"kind": "past_months", "n": 6},
         ),
         (
             r"(?:(?:за|в|в течение) )?последн(?:ие|их|ий|юю|яя|ей|его)"

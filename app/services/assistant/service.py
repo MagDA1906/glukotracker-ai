@@ -50,6 +50,7 @@ from app.services.assistant.tools import (
     Analysis,
     DeclineReason,
     Metric,
+    NotShownError,
     RequestError,
     ToolCall,
     describe_arguments,
@@ -208,6 +209,8 @@ class AssistantService:
             except RequestError as error:
                 # Without the names: the model could have put anything there.
                 logger.warning("Choice rejected: invalid request")
+                if is_last and isinstance(error, NotShownError):
+                    return DeclineReason.OTHER_CALCULATION
                 if is_last:
                     raise NoChoiceError("invalid request") from None
                 correction = str(error)

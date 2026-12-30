@@ -383,6 +383,39 @@ def test_too_few_measurements_are_the_only_reason(question: str, answer: str):
 
 
 @pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        (MEAN_EN, "In November ({period}) there were only {too_few}."),
+        (MEAN_RU, "В ноябре ({period}) было только {too_few}."),
+    ],
+)
+def test_too_few_measurements_have_to_be_called_so(question: str, answer: str):
+    facts = facts_of(question, count=0)
+    enough = "слишком мало для расчёта" if question == MEAN_RU else "too few"
+
+    assert broken(question, answer, facts) == {Rule.CLAIMS}
+    assert broken(question, f"{answer[:-1]}, {enough}.", facts) == set()
+
+
+# What the real model wrote.
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "In last week ({period}) your glucose data covers only {too_few} of the period,"
+        " so the average cannot be determined.",
+        "In last week ({period}) your glucose data covers only {too_few} measurements,"
+        " which is too few to calculate the average.",
+        "Last week ({period}) there were only {too_few}, so no average can be"
+        " calculated.",
+    ],
+)
+def test_natural_answers_about_too_few_measurements_are_accepted(answer: str):
+    question = "What was my average last week?"
+
+    assert messages(question, answer, facts_of(question, count=0)) == {}
+
+
+@pytest.mark.parametrize(
     "answer", ["{aver*age*}", "{`average`}", "{average`}", "{ average}"]
 )
 def test_malformed_reference_is_not_repaired(answer: str):
@@ -415,6 +448,29 @@ def test_only_a_unit_that_the_value_has_already_is_left_out(
     question: str, answer: str, expected: str | None
 ):
     facts = facts_of(question, coverage="12")
+
+    assert cleaned(question, answer, facts) == (expected or answer)
+
+
+@pytest.mark.parametrize(
+    ("question", "answer", "expected"),
+    [
+        (
+            MEAN_EN,
+            "There were only {too_few} measurements.",
+            "There were only {too_few}.",
+        ),
+        (MEAN_EN, "There was {too_few} measurement.", "There was {too_few}."),
+        (MEAN_RU, "Было {too_few} измерений.", "Было {too_few}."),
+        (MEAN_EN, "It was {average} measurements.", None),
+        (MEAN_EN, "It covers {too_few} of the period.", "It covers {too_few}."),
+        (MEAN_RU, "Есть {too_few} измерения периода.", "Есть {too_few}."),
+        (MEAN_EN, "There were {too_few} days.", None),
+        (MEAN_EN, "It covers {coverage} of the period.", None),
+    ],
+)
+def test_measurements_are_named_once(question: str, answer: str, expected: str | None):
+    facts = facts_of(question, count=0)
 
     assert cleaned(question, answer, facts) == (expected or answer)
 
@@ -476,6 +532,11 @@ def test_only_the_own_name_of_a_period_is_left_out(
             "For {period} it",
         ),
         (DAYS_EN, "For the period for {period} it", "For {period} it"),
+        # The name of its kind in the tool, which the model wrote.
+        (DAYS_EN, "For past_days your", "For {period} your"),
+        (DAYS_EN, "In past_days ({period}) your", "In {period} your"),
+        ("My average for the last year", "For past_years it", "For {period} it"),
+        (DAYS_RU, "За past_days средний", "За {period} средний"),
         # "Last week" is another period, but its name gives way to the reference.
         (DAYS_EN, "For last week your", "For {period} your"),
         ("My average for the last month", "For last month ({period})", "For {period}"),

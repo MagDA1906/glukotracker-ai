@@ -9,9 +9,9 @@ from app.services.analytics.data_range import DataRange
 from app.services.assistant.periods import (
     AllData,
     Interval,
-    LastDays,
-    LastHours,
-    LastWeeks,
+    PastDays,
+    PastHours,
+    PastWeeks,
     Period,
     PeriodError,
     compute_interval,
@@ -37,23 +37,23 @@ def data_range(first: datetime, last: datetime) -> DataRange:
     ("period", "start"),
     [
         (
-            LastDays(kind="last_days", n=1),
+            PastDays(kind="past_days", n=1),
             datetime(2026, 12, 25, 10, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastDays(kind="last_days", n=30),
+            PastDays(kind="past_days", n=30),
             datetime(2026, 11, 26, 10, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastHours(kind="last_hours", n=1),
+            PastHours(kind="past_hours", n=1),
             datetime(2026, 12, 26, 9, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastHours(kind="last_hours", n=36),
+            PastHours(kind="past_hours", n=36),
             datetime(2026, 12, 24, 22, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastWeeks(kind="last_weeks", n=2),
+            PastWeeks(kind="past_weeks", n=2),
             datetime(2026, 12, 12, 10, 30, 15, 123456, tzinfo=UTC),
         ),
     ],
@@ -66,7 +66,7 @@ def test_last_hours_days_and_weeks_are_exact_durations_until_now(
     assert compute(period, NOW) == Interval(start, NOW)
 
 
-@pytest.mark.parametrize("period", ["last_days", "last_weeks", "last_months"])
+@pytest.mark.parametrize("period", ["past_days", "past_weeks", "past_months"])
 @pytest.mark.parametrize("n", [10**6, 10**30])
 def test_period_before_the_calendar_is_an_error(period: str, n: int):
     with pytest.raises(PeriodError, match="n is too large"):
@@ -144,7 +144,7 @@ def compute_calendar(
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            "previous_week",
+            "last_week",
             "2026-12-13 23:00",
             "2026-12-20 23:00",
         ),
@@ -152,7 +152,7 @@ def compute_calendar(
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            "previous_month",
+            "last_month",
             "2026-10-31 23:00",
             "2026-11-30 23:00",
         ),
@@ -170,7 +170,7 @@ def compute_calendar(
         (
             "2026-12-31 16:00",
             "Asia/Tokyo",
-            "previous_month",
+            "last_month",
             "2026-11-30 15:00",
             "2026-12-31 15:00",
         ),
@@ -185,7 +185,7 @@ def compute_calendar(
         (
             "2026-03-02 04:59",
             "America/New_York",
-            "previous_month",
+            "last_month",
             "2026-02-01 05:00",
             "2026-03-01 05:00",
         ),
@@ -194,7 +194,7 @@ def compute_calendar(
         (
             "2026-03-02 05:00",
             "America/New_York",
-            "previous_week",
+            "last_week",
             "2026-02-23 05:00",
             "2026-03-02 05:00",
         ),
@@ -209,7 +209,7 @@ def compute_calendar(
         (
             "2026-03-30 08:00",
             "Europe/Berlin",
-            "previous_week",
+            "last_week",
             "2026-03-22 23:00",
             "2026-03-29 22:00",
         ),
@@ -225,7 +225,7 @@ def compute_calendar(
         (
             "2026-11-02 08:00",
             "Europe/Berlin",
-            "previous_month",
+            "last_month",
             "2026-09-30 22:00",
             "2026-10-31 23:00",
         ),
@@ -235,7 +235,7 @@ def compute_calendar(
         (
             "2026-12-26 10:30",
             "Europe/Berlin",
-            "previous_year",
+            "last_year",
             "2024-12-31 23:00",
             "2025-12-31 23:00",
         ),
@@ -244,7 +244,7 @@ def compute_calendar(
         (
             "2026-12-31 16:00",
             "America/New_York",
-            "previous_year",
+            "last_year",
             "2025-01-01 05:00",
             "2026-01-01 05:00",
         ),
@@ -364,7 +364,7 @@ def test_month_without_a_year_is_the_latest_that_has_begun(
 def test_last_months_begin_on_the_same_day_and_time_of_an_earlier_month(
     now: str, timezone: str, n: int, start: str
 ):
-    assert compute_calendar(now, timezone, "last_months", n=n) == (start, now)
+    assert compute_calendar(now, timezone, "past_months", n=n) == (start, now)
 
 
 @pytest.mark.parametrize(

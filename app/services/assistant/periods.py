@@ -30,23 +30,23 @@ class AllData(_Period):
     kind: Literal["all_data"]
 
 
-class LastDays(_Period):
-    kind: Literal["last_days"]
+class PastDays(_Period):
+    kind: Literal["past_days"]
     n: PositiveInt
 
 
-class LastHours(_Period):
-    kind: Literal["last_hours"]
+class PastHours(_Period):
+    kind: Literal["past_hours"]
     n: PositiveInt
 
 
-class LastWeeks(_Period):
-    kind: Literal["last_weeks"]
+class PastWeeks(_Period):
+    kind: Literal["past_weeks"]
     n: PositiveInt
 
 
-class LastMonths(_Period):
-    kind: Literal["last_months"]
+class PastMonths(_Period):
+    kind: Literal["past_months"]
     n: PositiveInt
 
 
@@ -55,11 +55,11 @@ class CurrentOrPrevious(_Period):
         "today",
         "yesterday",
         "this_week",
-        "previous_week",
+        "last_week",
         "this_month",
-        "previous_month",
+        "last_month",
         "this_year",
-        "previous_year",
+        "last_year",
     ]
 
 
@@ -94,10 +94,10 @@ class Night(_Period):
 
 Period = Annotated[
     AllData
-    | LastHours
-    | LastDays
-    | LastWeeks
-    | LastMonths
+    | PastHours
+    | PastDays
+    | PastWeeks
+    | PastMonths
     | CurrentOrPrevious
     | Month
     | WholeYear
@@ -132,14 +132,14 @@ def compute_interval(
     match period:
         case AllData():
             return _compute_all_data(now=now, data_range=data_range)
-        case LastDays(n=n):
-            return _compute_last(n, DAY, now=now)
-        case LastHours(n=n):
-            return _compute_last(n, timedelta(hours=1), now=now)
-        case LastWeeks(n=n):
-            return _compute_last(n, 7 * DAY, now=now)
-        case LastMonths(n=n):
-            return _compute_last_months(n, now=now, timezone=timezone)
+        case PastDays(n=n):
+            return _compute_past(n, DAY, now=now)
+        case PastHours(n=n):
+            return _compute_past(n, timedelta(hours=1), now=now)
+        case PastWeeks(n=n):
+            return _compute_past(n, 7 * DAY, now=now)
+        case PastMonths(n=n):
+            return _compute_past_months(n, now=now, timezone=timezone)
         case CurrentOrPrevious():
             first, last = _days_of_current_or_previous(period, today)
         case Month(month=month, year=year):
@@ -175,14 +175,14 @@ def _compute_all_data(*, now: datetime, data_range: DataRange) -> Interval | Non
     return Interval(first, end)
 
 
-def _compute_last(n: int, unit: timedelta, *, now: datetime) -> Interval:
+def _compute_past(n: int, unit: timedelta, *, now: datetime) -> Interval:
     try:
         return Interval(now - n * unit, now)
     except OverflowError:
         raise PeriodError("n is too large.") from None
 
 
-def _compute_last_months(n: int, *, now: datetime, timezone: ZoneInfo) -> Interval:
+def _compute_past_months(n: int, *, now: datetime, timezone: ZoneInfo) -> Interval:
     """Begin on the same day and time n months ago, or on the last day there was."""
     local = now.astimezone(timezone)
     year, month_index = divmod(local.year * 12 + local.month - 1 - n, 12)
@@ -213,16 +213,16 @@ def _days_of_current_or_previous(
             return today - DAY, today - DAY
         case "this_week":
             return monday, monday + 6 * DAY
-        case "previous_week":
+        case "last_week":
             return monday - 7 * DAY, monday - DAY
         case "this_month":
             return first_of_month, _last_of_month(today)
-        case "previous_month":
+        case "last_month":
             last = first_of_month - DAY
             return last.replace(day=1), last
         case "this_year":
             return _days_of_year(today.year)
-        case "previous_year":
+        case "last_year":
             return _days_of_year(today.year - 1)
 
 

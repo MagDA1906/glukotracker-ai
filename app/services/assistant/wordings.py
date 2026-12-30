@@ -103,10 +103,14 @@ ADDS_NOTHING = _only(_PLAIN)
 PLAIN_WORD = _words(_PLAIN)
 # Next to the number of measurements it can be said what they do not allow.
 TOO_FEW_WORD = _words(
-    r"not|cannot|can't|couldn't|can|could|be|because|since|as|due|to|too|few|enough"
-    r"|insufficient|calculable|impossible|possible|unable|reliabl\w+"
+    r"no|not|cannot|can't|couldn't|can|could|be|because|since|as|due|to|too|few|enough"
+    r"|insufficient|calculable|determin\w+|comput\w+|impossible|possible|unable|reliabl\w+"
     r"|не|нельзя|невозможно|можно|может|могут|быть|удалось|недостаточно|слишком|мало"
-    r"|так|как|что|чтобы|потому|поскольку|из-за|поэтому"
+    r"|так|как|что|чтобы|потому|поскольку|из-за|поэтому|определ\w+|этого|чего"
+)
+TOO_FEW = _words(
+    r"too few|not enough|no average can|insufficient|cannot|can't|could ?n[o']t"
+    r"|недостаточно|слишком мало|нельзя|невозможно|не (?:удалось|может|могут)"
 )
 WORD = re.compile(r"[^\W\d_]+(?:[-'][^\W\d_]+)*")
 # What the dates of a period can follow besides its name.

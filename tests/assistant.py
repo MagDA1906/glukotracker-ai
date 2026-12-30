@@ -98,7 +98,10 @@ _SENTENCES = {
         "The data covers only {coverage}.",
         "Данные охватывают только {coverage}.",
     ),
-    "too_few": ("There are {too_few}.", "Есть {too_few}."),
+    "too_few": (
+        "There are only {too_few}, not enough to calculate it.",
+        "Есть только {too_few}, этого слишком мало для расчёта.",
+    ),
 }
 
 
