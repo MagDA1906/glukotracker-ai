@@ -57,6 +57,9 @@ _MONTH_NUMBERS = {
     for word in words
 }
 _FORMS = tuple(zip(*_RUSSIAN_MONTHS, strict=True))
+# As an answer writes them: "5 ноября" and "5 November".
+RUSSIAN_MONTHS_OF_DATES = _FORMS[3]
+ENGLISH_MONTHS = tuple(words[0].capitalize() for words in _ENGLISH_MONTHS)
 _NAMED, _LOCATED, _COMPARED, _GENITIVE = ("|".join(form) for form in _FORMS)
 _ENGLISH = "|".join(word for words in _ENGLISH_MONTHS for word in words)
 _ENGLISH_WITHOUT_MAY = "|".join(

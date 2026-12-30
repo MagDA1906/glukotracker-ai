@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from itertools import pairwise
 
-from pydantic import TypeAdapter, ValidationError
-
 from app.services.analytics.time_in_range import TargetRange
+from app.services.assistant.period_names import match_asked_period
 from app.services.assistant.periods import AllData, Dates, Month, Period, WholeYear
+from app.services.assistant.text import fold
 from app.services.assistant.values import (
     ABOVE_MARK,
     BELOW_MARK,
@@ -28,17 +28,14 @@ from app.services.assistant.vocabulary import (
     COMPARE,
     CONNECTORS,
     LIMITS,
-    PERIODS,
     PHRASES,
     WORDS,
-    PhraseError,
 )
 
 # With both tools for each of them, as many as may run for a question.
 MAX_PERIODS = 4
 
 _ALL_DATA = AllData(period="all_data")
-_PERIOD_ADAPTER: TypeAdapter[Period] = TypeAdapter(Period)
 _SEPARATOR = re.compile(r"[\s.,:;!?()\"'«»„“”…-]+")
 _WORD = re.compile(r"[^\s,;!?()\"«»„“”…]+")
 _WITH = re.compile(r"(?:с|со) (?!начала)", re.IGNORECASE)
@@ -115,8 +112,10 @@ def read_question(question: str) -> QuestionScope:
             position = separator.end()
             continue
 
-        if found := _match_period(text, position):
+        if found := match_asked_period(text, position):
             period, end = found
+            if period is None:
+                raise NotUnderstoodError([text[position:end]])
             before = text[after_period:position]
             named.append(_NamedPeriod(period, text[position:end], before))
             marked.append(PERIOD_MARK)
@@ -184,21 +183,7 @@ def _mark_limits(limits: dict[str, Decimal]) -> str:
 
 def _normalise(question: str) -> str:
     text = unicodedata.normalize("NFC", question)
-    text = re.sub("[‐‑‒–—−]", "-", text).replace("’", "'")
-    text = text.replace("ё", "е").replace("Ё", "Е")
-    return re.sub(r"\s+", " ", text)
-
-
-def _match_period(text: str, position: int) -> tuple[Period, int] | None:
-    for pattern, read in PERIODS:
-        if match := pattern.match(text, position):
-            try:
-                period = _PERIOD_ADAPTER.validate_python(read(match))
-            except (PhraseError, ValidationError):
-                raise NotUnderstoodError([match[0]]) from None
-            return period, match.end()
-
-    return None
+    return re.sub(r"\s+", " ", re.sub("[‒–—]", "-", fold(text)))
 
 
 def _match_known(text: str, position: int) -> re.Match[str] | None:

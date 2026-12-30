@@ -7,7 +7,8 @@ from zoneinfo import ZoneInfo
 from app.services.analytics.data_range import DataRange
 from app.services.analytics.statistics import GlucoseStatistics
 from app.services.analytics.time_in_range import TimeInRangeStatistics
-from app.services.assistant.explanations import Rule, clean, find_violations
+from app.services.assistant.cleaning import clean
+from app.services.assistant.explanations import Rule, find_violations
 from app.services.assistant.facts import Fact, Run, build_facts
 from app.services.assistant.periods import Period, compute_interval
 from app.services.assistant.questions import read_question

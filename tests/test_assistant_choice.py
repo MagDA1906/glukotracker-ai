@@ -15,10 +15,10 @@ from app.llm.provider import (
 )
 from tests.assistant import (
     DATA_RANGE,
-    EXPLAIN,
     ask,
     create_dataset,
     errors_given,
+    explain,
     statistics,
     time_in_range,
     together,
@@ -48,7 +48,7 @@ async def test_values_of_the_question_are_chosen_by_the_model(
                 statistics("maximum", "mean"),
                 time_in_range(["above_range"], ["percentage", "duration"]),
             ),
-            EXPLAIN,
+            explain,
         )
     )
 
@@ -95,7 +95,7 @@ async def test_values_of_the_question_are_chosen_by_the_model(
             "My average",
             IN_NOVEMBER,
             statistics("maximum"),
-            ["does not ask for: maximum.", "also asks for: mean."],
+            ["does not ask for: maximum.", "you did not request: mean."],
             statistics("mean"),
         ),
         (
@@ -109,14 +109,14 @@ async def test_values_of_the_question_are_chosen_by_the_model(
             "My average",
             IN_NOVEMBER,
             IN_PERCENTAGE,
-            ["does not ask for: in_range as percentage.", "also asks for: mean."],
+            ["does not ask for: in_range as percentage.", "you did not request: mean."],
             statistics("mean"),
         ),
         (
             "Lowest and highest glucose",
             IN_NOVEMBER,
             statistics("minimum"),
-            ["also asks for: maximum."],
+            ["you did not request: maximum."],
             statistics("minimum", "maximum"),
         ),
         (
@@ -124,7 +124,7 @@ async def test_values_of_the_question_are_chosen_by_the_model(
             "в ноябре 2025",
             statistics("mean"),
             [
-                "also asks for: above_range as percentage.",
+                "you did not request: above_range as percentage.",
                 "Parts of the time come from get_time_in_range.",
             ],
             together(
@@ -138,7 +138,7 @@ async def test_values_of_the_question_are_chosen_by_the_model(
             IN_PERCENTAGE,
             [
                 "does not ask for: in_range as percentage.",
-                "also asks for: in_range as duration.",
+                "you did not request: in_range as duration.",
             ],
             time_in_range(["in_range"], ["duration"]),
         ),
@@ -146,14 +146,17 @@ async def test_values_of_the_question_are_chosen_by_the_model(
             "Сколько процентов времени я был вне диапазона",
             "в ноябре 2025",
             time_in_range(["above_range"], ["percentage"]),
-            ["also asks for: below_range as percentage."],
+            ["you did not request: below_range as percentage."],
             time_in_range(["below_range", "above_range"], ["percentage"]),
         ),
         (
             "How many measurements do I have",
             IN_NOVEMBER,
             DATA_RANGE,
-            ["does not ask for: the Data Range.", "also asks for: measurement_count."],
+            [
+                "does not ask for: the Data Range.",
+                "you did not request: measurement_count.",
+            ],
             statistics("measurement_count"),
         ),
     ],
@@ -168,7 +171,7 @@ async def test_choice_that_does_not_fit_the_question_never_runs(
     right: ToolRequests,
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(chosen, right, EXPLAIN))
+    provider = use_provider(ScriptedProvider(chosen, right, explain))
 
     response = await ask(client, dataset_id, question=f"{question} {period}?")
 
@@ -188,7 +191,7 @@ async def test_nothing_runs_if_only_one_of_the_requests_fits(
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
         ScriptedProvider(
-            together(statistics("mean"), IN_PERCENTAGE), statistics("mean"), EXPLAIN
+            together(statistics("mean"), IN_PERCENTAGE), statistics("mean"), explain
         )
     )
 
@@ -238,7 +241,7 @@ async def test_general_question_gets_only_the_fixed_summary(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     for other in others:
-        provider = use_provider(ScriptedProvider(other, summary, EXPLAIN))
+        provider = use_provider(ScriptedProvider(other, summary, explain))
 
         response = await ask(client, dataset_id, question=question)
 
@@ -315,7 +318,7 @@ async def test_arguments_can_only_name_the_known_values(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
-        ScriptedProvider(ToolRequests((request_,)), statistics("mean"), EXPLAIN)
+        ScriptedProvider(ToolRequests((request_,)), statistics("mean"), explain)
     )
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")
@@ -334,7 +337,7 @@ async def test_values_can_be_requested_again_but_no_others(
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
         ScriptedProvider(
-            SHORT_SUMMARY, statistics("mean"), statistics("maximum"), EXPLAIN
+            SHORT_SUMMARY, statistics("mean"), statistics("maximum"), explain
         )
     )
 
@@ -361,7 +364,7 @@ async def test_text_without_a_result_is_given_back_once(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(CLAIM, statistics("mean"), EXPLAIN))
+    provider = use_provider(ScriptedProvider(CLAIM, statistics("mean"), explain))
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")
 
@@ -392,7 +395,7 @@ async def test_text_without_a_result_is_never_returned(
     script: list[Any],
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(*script, EXPLAIN))
+    provider = use_provider(ScriptedProvider(*script, explain))
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")
 
@@ -411,7 +414,7 @@ async def test_only_one_correction_is_given_for_both_kinds_of_wrong_answers(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
-        ScriptedProvider(CLAIM, statistics("mean"), TextAnswer("It is 99.9."), EXPLAIN)
+        ScriptedProvider(CLAIM, statistics("mean"), TextAnswer("It is 99.9."), explain)
     )
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")

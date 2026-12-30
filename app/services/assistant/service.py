@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -23,16 +24,13 @@ from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
 from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
+from app.services.assistant.cleaning import clean
 from app.services.assistant.errors import (
     ExplanationError,
     ModelCallsUsedUpError,
     NoResultError,
 )
-from app.services.assistant.explanations import (
-    clean,
-    find_violations,
-    insert_values,
-)
+from app.services.assistant.explanations import find_violations, insert_values
 from app.services.assistant.facts import Run, build_facts, describe_facts
 from app.services.assistant.filters import (
     names_unsupported_filter,
@@ -43,7 +41,12 @@ from app.services.assistant.instructions import (
     build_instructions,
     build_request_for_tools,
 )
-from app.services.assistant.periods import Interval, PeriodError, compute_interval
+from app.services.assistant.periods import (
+    Interval,
+    Period,
+    PeriodError,
+    compute_interval,
+)
 from app.services.assistant.questions import QuestionError, read_question
 from app.services.assistant.replies import word_question_error
 from app.services.assistant.text import is_russian
@@ -80,6 +83,14 @@ MAX_TOOL_CALLS = 8
 class AssistantAnswer:
     answer: str
     tool_calls: list[ToolCall]
+
+
+@dataclass(frozen=True)
+class _Rejection:
+    """Why an answer cannot be returned, for the model and if it stays so."""
+
+    error: LLMError
+    correction: str
 
 
 class AssistantService:
@@ -186,39 +197,16 @@ class AssistantService:
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
 
             if isinstance(reply, TextAnswer):
-                rejection: LLMError
-                if not tool_calls:
-                    # Every question that is understood needs a result.
-                    logger.warning("Answer rejected: no tool result")
-                    rejection = NoResultError("no tool ran")
-                    correction = build_request_for_tools()
-                else:
-                    facts = build_facts(runs, periods=scope.periods, russian=russian)
-                    text = clean(
-                        reply.text, facts, periods=scope.periods, russian=russian
-                    )
-                    violations = find_violations(
-                        text, facts, periods=scope.periods, russian=russian
-                    )
-                    if not violations:
-                        return AssistantAnswer(
-                            answer=insert_values(text, facts), tool_calls=tool_calls
-                        )
-
-                    # Without the text: it can have words of the question.
-                    logger.warning(
-                        "Answer rejected: rules=%s count=%d",
-                        violations.names,
-                        len(violations.messages),
-                    )
-                    rejection = ExplanationError(f"broken rules: {violations.names}")
-                    correction = build_correction(violations.messages)
-
+                answer = _finish(
+                    reply.text, runs, periods=scope.periods, russian=russian
+                )
+                if isinstance(answer, str):
+                    return AssistantAnswer(answer=answer, tool_calls=tool_calls)
                 if corrected or call == MAX_MODEL_CALLS:
-                    raise rejection
+                    raise answer.error
 
                 corrected = True
-                messages += [reply, UserMessage(correction)]
+                messages += [reply, UserMessage(answer.correction)]
                 continue
 
             if reports_unsupported_filter(reply.requests):
@@ -391,3 +379,30 @@ class AssistantService:
             return await self.analytics.get_data_range(
                 dataset_id=dataset_id, user_id=user_id
             )
+
+
+def _finish(
+    text: str, runs: Sequence[Run], *, periods: Sequence[Period], russian: bool
+) -> str | _Rejection:
+    """Check what the model wrote, and put the values into it."""
+    if not runs:
+        # Every question that is understood needs a result.
+        logger.warning("Answer rejected: no tool result")
+        return _Rejection(NoResultError("no tool ran"), build_request_for_tools())
+
+    facts = build_facts(runs, periods=periods, russian=russian)
+    text = clean(text, facts, periods=periods, russian=russian)
+    violations = find_violations(text, facts, periods=periods, russian=russian)
+    if not violations:
+        return insert_values(text, facts)
+
+    # Without the text: it can have words of the question.
+    logger.warning(
+        "Answer rejected: rules=%s count=%d",
+        violations.names,
+        len(violations.messages),
+    )
+    return _Rejection(
+        ExplanationError(f"broken rules: {violations.names}"),
+        build_correction(violations.messages),
+    )

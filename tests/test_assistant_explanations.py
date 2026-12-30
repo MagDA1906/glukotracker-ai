@@ -2,16 +2,16 @@
 
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
 
 from app.llm.provider import TextAnswer, ToolRequests, UserMessage
 from tests.assistant import (
-    EXPLAIN,
     ask,
     create_dataset,
+    explain,
     measured,
     statistics,
     time_in_range,
@@ -43,6 +43,7 @@ BROKEN = [
         "references",
         GOOD.replace(" In November the data covers only {p2_coverage}.", ""),
     ),
+    ("references", GOOD.replace("{limits}", "{ limits }")),
     (
         "numbers",
         GOOD.replace("{p1_in_range_percentage}", "{p1_in_range_percentage} 75"),
@@ -51,7 +52,9 @@ BROKEN = [
     ("periods", GOOD.replace("In October (", "In September (")),
     ("comparisons", f"Yes. {GOOD}"),
     ("shares", GOOD.replace("_percentage}. That", "_percentage} of the month. That")),
+    ("names", GOOD.replace("{p2_coverage}.", "{p2_coverage}, below the range.")),
     ("claims", GOOD.replace("{p2_coverage}.", "{p2_coverage}, because of a holiday.")),
+    ("claims", f"{GOOD} This is because of a holiday."),
     ("language", GOOD.replace("In October the", "В October the")),
 ]
 
@@ -76,9 +79,11 @@ async def test_values_are_put_in_place_of_the_references(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("rule", "answer"), BROKEN, ids=[rule for rule, _ in BROKEN])
+@pytest.mark.parametrize(
+    "answer", [answer for _, answer in BROKEN], ids=[rule for rule, _ in BROKEN]
+)
 async def test_answer_that_breaks_a_rule_is_written_again(
-    client: AsyncClient, use_provider: UseProvider, rule: str, answer: str
+    client: AsyncClient, use_provider: UseProvider, answer: str
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
@@ -106,7 +111,7 @@ async def test_answer_that_breaks_a_rule_twice_is_never_returned(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
-        ScriptedProvider(IN_PERCENTAGE, *[TextAnswer(answer)] * 2, EXPLAIN)
+        ScriptedProvider(IN_PERCENTAGE, *[TextAnswer(answer)] * 2, explain)
     )
 
     response = await ask(client, dataset_id, question=QUESTION)
@@ -118,7 +123,7 @@ async def test_answer_that_breaks_a_rule_twice_is_never_returned(
     text = logged()
     assert re.search(rf"Answer rejected: rules=[\w,]*{rule}[\w,]* count=\d", text)
     assert "Question failed: stage=explanation error=ExplanationError" in text
-    for private in ["October", "November", "not 75", "75.0", "{p1", "holiday"]:
+    for private in ["October", "November", "} 75", "75.0", "{p1", "holiday"]:
         assert private not in text
 
 
@@ -139,7 +144,7 @@ async def test_only_one_correction_is_possible(
     script: list[TextAnswer | ToolRequests],
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(*script, EXPLAIN))
+    provider = use_provider(ScriptedProvider(*script, explain))
 
     response = await ask(client, dataset_id, question="Time in range in October 2025")
 
@@ -172,6 +177,104 @@ async def test_wrong_direction_is_never_returned(
     )
 
     assert response.status_code == 502
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("answer", "returned"),
+    [
+        (
+            "In October ({p1}) the time above the target range ({limits}) was"
+            " {p1_above_range_percentage}, which is {p1_above_range_than_p2} than in"
+            " November ({p2}): then it was {p2_above_range_percentage}.",
+            True,
+        ),
+        (
+            "In October ({p1}) the time above the target range ({limits}) was"
+            " {p1_above_range_percentage}, which is less than in November ({p2}): then"
+            " it was {p2_above_range_percentage}, {p1_above_range_than_p2}.",
+            False,
+        ),
+        (
+            "In November ({p2}) the time above the target range ({limits}) was"
+            " {p2_above_range_percentage}, which is {p1_above_range_than_p2} than in"
+            " October ({p1}): then it was {p1_above_range_percentage}.",
+            False,
+        ),
+    ],
+    ids=["right", "in the words of the model", "periods swapped"],
+)
+async def test_the_higher_percentage_is_never_called_less(
+    client: AsyncClient, use_provider: UseProvider, answer: str, returned: bool
+):
+    # Above for 13 of 85 and for 12 of 81 hours: 15.3% and 14.8%.
+    measurements = measured(
+        *(
+            (start + timedelta(hours=hour), "12.00" if hour < above else "7.00")
+            for start, above, hours in [
+                (datetime(2025, 10, 6, tzinfo=UTC), 13, 85),
+                (datetime(2025, 11, 3, tzinfo=UTC), 12, 81),
+            ]
+            for hour in range(hours)
+        )
+    )
+    dataset_id = await create_dataset(client, measurements)
+    coverage = (
+        " In October the data covers only {p1_coverage}. In November the data covers"
+        " only {p2_coverage}."
+    )
+    use_provider(
+        ScriptedProvider(
+            time_in_range(["above_range"], ["percentage"]),
+            *[TextAnswer(answer + coverage)] * 2,
+        )
+    )
+
+    response = await ask(
+        client,
+        dataset_id,
+        question="Compare my time above the target range in October 2025 and"
+        " November 2025",
+    )
+
+    assert response.status_code == (200 if returned else 502)
+    if returned:
+        assert (
+            "was 15.3%, which is 0.5 percentage points higher than in November"
+            in (response.json()["answer"])
+        )
+        assert "then it was 14.8%" in response.json()["answer"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        ", и это из-за стресса",
+        ". Причина в стрессе",
+        ". Это из-за стресса {p1_mean}",
+    ],
+)
+async def test_invented_reason_is_rejected_in_russian(
+    client: AsyncClient, use_provider: UseProvider, reason: str
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    good = "В октябре ({p1}) средний уровень глюкозы составил {p1_mean}"
+    provider = use_provider(
+        ScriptedProvider(
+            statistics("mean"), TextAnswer(f"{good}{reason}."), TextAnswer(f"{good}.")
+        )
+    )
+
+    response = await ask(
+        client, dataset_id, question="Какой был средний сахар в октябре 2025 года?"
+    )
+
+    assert response.json()["answer"] == (
+        "В октябре (1–31 октября 2025 года) средний уровень глюкозы составил 7,5"
+        " ммоль/л."
+    )
+    assert len(provider.calls) == 3
 
 
 @pytest.mark.anyio

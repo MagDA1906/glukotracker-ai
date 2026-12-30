@@ -6,9 +6,9 @@ from httpx import AsyncClient
 from app.llm.provider import SystemMessage, ToolRequests
 from tests.assistant import (
     DATA_RANGE,
-    EXPLAIN,
     ask,
     create_dataset,
+    explain,
     facts_given,
     measured,
     statistics,
@@ -54,7 +54,7 @@ async def test_time_in_range_has_percentages_and_durations(
 ):
     use_now(ELEVEN)
     dataset_id = await create_dataset(client, GAP)
-    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(
         client, dataset_id, question=IN_THE_LAST_HOUR, timezone="Europe/Berlin"
@@ -116,7 +116,7 @@ async def test_measurement_before_the_period_holds_into_it(
     use_now(ELEVEN)
     inside = [(time, "5.0") for time in ("10:10", "10:20", "10:30", "10:40")]
     dataset_id = await create_dataset(client, on(15, ("09:50", "12.0"), *inside))
-    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question=IN_THE_LAST_HOUR)
 
@@ -150,7 +150,7 @@ async def test_partly_covered_week_is_not_scaled_up(
             *every_5_minutes(tuesday, wednesday, "12.0"),
         ],
     )
-    use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question="Was I in range last week?")
 
@@ -177,7 +177,7 @@ async def test_last_value_of_an_unfinished_period_holds_only_until_now(
     dataset_id = await create_dataset(
         client, on(15, *((time, "5.0") for time in times))
     )
-    use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question="Was I in range today?")
 
@@ -208,7 +208,7 @@ async def test_day_on_which_clocks_change_has_its_real_length(
     dataset_id = await create_dataset(
         client, every_5_minutes(start, start + timedelta(hours=hours), "5.0")
     )
-    use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(
         client,
@@ -249,7 +249,7 @@ async def test_each_limit_has_its_own_default_and_is_compared_exactly(
     dataset_id = await create_dataset(
         client, on(15, *zip(times, values, strict=True), ("10:50", "20.0"))
     )
-    use_provider(ScriptedProvider(time_in_range([part], ["duration"]), EXPLAIN))
+    use_provider(ScriptedProvider(time_in_range([part], ["duration"]), explain))
 
     response = await ask(client, dataset_id, question=f"{question} in the last hour?")
 
@@ -268,7 +268,7 @@ async def test_measurement_before_the_period_does_not_make_the_data_sufficient(
     dataset_id = await create_dataset(
         client, on(15, *((time, "5.0") for time in times))
     )
-    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question=IN_THE_LAST_HOUR)
 
@@ -310,7 +310,7 @@ async def test_period_without_any_duration_is_insufficient_data(
 ):
     use_now("2026-12-15T00:00:00+00:00")
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question=question)
 
@@ -343,7 +343,7 @@ async def test_model_is_told_how_to_use_time_in_range(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(DATA_RANGE, explain))
 
     await ask(client, dataset_id)
 
@@ -376,7 +376,7 @@ async def test_backend_calculates_the_difference_between_percentages(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, [*FIRST, *SECOND])
-    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question=on_days(1, 2))
 
@@ -421,7 +421,7 @@ async def test_difference_is_calculated_from_exact_percentages(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, [*FIRST, *THIRD])
-    use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question=on_days(1, 3))
 
@@ -438,7 +438,7 @@ async def test_time_in_range_is_not_compared_with_statistics(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, [*FIRST, *SECOND])
-    use_provider(ScriptedProvider(together(statistics("mean"), TIME_IN_RANGE), EXPLAIN))
+    use_provider(ScriptedProvider(together(statistics("mean"), TIME_IN_RANGE), explain))
 
     response = await ask(
         client,
@@ -457,7 +457,7 @@ async def test_time_in_range_with_too_little_data_is_not_compared(
     client: AsyncClient, use_provider: UseProvider, days: tuple[int, int]
 ):
     dataset_id = await create_dataset(client, [*FIRST, *SECOND[:3]])
-    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(TIME_IN_RANGE, explain))
 
     response = await ask(client, dataset_id, question=on_days(*days))
 
@@ -503,7 +503,7 @@ async def test_duration_is_stated_with_the_covered_duration(
             *every_5_minutes(tuesday, tuesday + timedelta(days=1), "12.0"),
         ],
     )
-    use_provider(ScriptedProvider(choice, EXPLAIN))
+    use_provider(ScriptedProvider(choice, explain))
 
     response = await ask(client, dataset_id, question=question)
 
