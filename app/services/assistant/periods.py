@@ -12,6 +12,7 @@ from app.services.analytics.data_range import DataRange
 from app.services.analytics.time_in_range import DEFAULT_MAX_GAP
 
 DAY = timedelta(days=1)
+END_OF_NIGHT = time(6)
 
 MonthNumber = Annotated[int, Field(ge=1, le=12)]
 # MM-DD. Whether the day exists is checked later, because it depends on the year.
@@ -26,31 +27,31 @@ class _Period(BaseModel):
 
 
 class AllData(_Period):
-    period: Literal["all_data"]
+    kind: Literal["all_data"]
 
 
 class LastDays(_Period):
-    period: Literal["last_days"]
+    kind: Literal["last_days"]
     n: PositiveInt
 
 
 class LastHours(_Period):
-    period: Literal["last_hours"]
+    kind: Literal["last_hours"]
     n: PositiveInt
 
 
 class LastWeeks(_Period):
-    period: Literal["last_weeks"]
+    kind: Literal["last_weeks"]
     n: PositiveInt
 
 
 class LastMonths(_Period):
-    period: Literal["last_months"]
+    kind: Literal["last_months"]
     n: PositiveInt
 
 
 class CurrentOrPrevious(_Period):
-    period: Literal[
+    kind: Literal[
         "today",
         "yesterday",
         "this_week",
@@ -63,22 +64,31 @@ class CurrentOrPrevious(_Period):
 
 
 class Month(_Period):
-    period: Literal["month"]
+    kind: Literal["month"]
     month: MonthNumber
     year: Year | None = None
 
 
 class WholeYear(_Period):
-    period: Literal["year"]
+    kind: Literal["year"]
     year: Year
 
 
 class Dates(_Period):
-    period: Literal["dates"]
+    kind: Literal["dates"]
     start: MonthDay
     # Included in the period.
     end: MonthDay
     # Of the start. An end before the start is in the next year.
+    year: Year | None = None
+
+
+class Night(_Period):
+    """From midnight to 6 o'clock of one day."""
+
+    kind: Literal["night"]
+    # Today if left out.
+    day: MonthDay | None = None
     year: Year | None = None
 
 
@@ -91,8 +101,9 @@ Period = Annotated[
     | CurrentOrPrevious
     | Month
     | WholeYear
-    | Dates,
-    Field(discriminator="period"),
+    | Dates
+    | Night,
+    Field(discriminator="kind"),
 ]
 
 
@@ -116,6 +127,7 @@ def compute_interval(
 ) -> Interval | None:
     """Return None for all data if there is none before now."""
     today = now.astimezone(timezone).date()
+    end_time = None
 
     match period:
         case AllData():
@@ -137,11 +149,18 @@ def compute_interval(
             first, last = _days_of_year(year)
         case Dates():
             first, last = _days_of_dates(period, today)
+        case Night():
+            first = last = _day_of_night(period, today)
+            end_time = END_OF_NIGHT
 
     if first > today:
         raise PeriodError("The period is entirely in the future.")
 
-    end = _start_of(last + DAY, timezone)
+    end = (
+        _start_of(last + DAY, timezone)
+        if end_time is None
+        else _to_moment(last, end_time, timezone)
+    )
     return Interval(_start_of(first, timezone), min(end, now), unfinished=end > now)
 
 
@@ -187,7 +206,7 @@ def _days_of_current_or_previous(
     monday = today - today.weekday() * DAY
     first_of_month = today.replace(day=1)
 
-    match period.period:
+    match period.kind:
         case "today":
             return today, today
         case "yesterday":
@@ -221,6 +240,14 @@ def _days_of_dates(period: Dates, today: date) -> tuple[date, date]:
     return _to_date(year, *start), _to_date(end_year, *end)
 
 
+def _day_of_night(period: Night, today: date) -> date:
+    if period.day is None:
+        return today
+
+    day = _parse_month_day(period.day)
+    return _to_date(period.year or _latest_year(*day, today), *day)
+
+
 def _parse_month_day(value: str) -> tuple[int, int]:
     month, day = value.split("-")
     return int(month), int(day)
@@ -244,7 +271,11 @@ def _last_of_month(day: date) -> date:
 
 def _start_of(day: date, timezone: ZoneInfo) -> datetime:
     # If clocks skip midnight, this is the moment they are changed.
+    return _to_moment(day, time(), timezone)
+
+
+def _to_moment(day: date, at: time, timezone: ZoneInfo) -> datetime:
     try:
-        return datetime.combine(day, time(), timezone).astimezone(UTC)
+        return datetime.combine(day, at, timezone).astimezone(UTC)
     except OverflowError:
         raise PeriodError("The period begins before the year 1.") from None

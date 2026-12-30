@@ -1,58 +1,47 @@
-"""Reads the periods, limits and values of a question. The model has no part in this.
+"""Looks for the period of a question, without the model.
 
-A model misread "с начала месяца" as all data, and nothing in its answer showed it. So
-every word has to be understood here. Looking for suspicious words instead is not
-enough: the wordings nobody thought of would be answered for another period.
+A model read "up to yesterday" as all data, and nothing in its answer showed it. So the
+period is read twice: here, and by the model. Neither reading is enough alone. What the
+question asks for, and every word that says nothing about time, is left to the model.
 """
 
 import re
 import unicodedata
-from dataclasses import dataclass
-from decimal import Decimal
-from itertools import pairwise
 
-from app.services.analytics.time_in_range import TargetRange
+from app.services.assistant.filters import names_part_of_time
 from app.services.assistant.period_names import match_asked_period
-from app.services.assistant.periods import AllData, Dates, Month, Period, WholeYear
+from app.services.assistant.periods import AllData, Night, Period
 from app.services.assistant.text import fold
-from app.services.assistant.values import (
-    ABOVE_MARK,
-    BELOW_MARK,
-    BETWEEN_MARK,
-    PERIOD_MARK,
-    QuestionValues,
-    Unclear,
-    read_values,
+from app.services.assistant.vocabulary import DOUBTFUL_WORDS
+
+# In place of every letter of a period, so that positions stay the same.
+_MARK = "\x02"
+_GREETING = re.compile(
+    r"\bgood\s+(?:morning|afternoon|evening|night|day)\b"
+    r"|\bдобр(?:ое|ого)\s+утр[оа]\b|\bдобр(?:ый|ого)\s+(?:день|дня|вечера?)\b"
+    r"|\b(?:доброй|спокойной)\s+ночи\b",
+    re.IGNORECASE,
 )
-from app.services.assistant.vocabulary import (
-    COMPARE,
-    CONNECTORS,
-    LIMITS,
-    PHRASES,
-    WORDS,
+# Next to a period they change it: "since November", "по вчера", "не за ноябрь". In
+# "с 5 по 12 ноября" they are a part of its wording.
+_CHANGED = re.compile(
+    r"(?<!\w)(?:from|to|by|as|of|not|around|through|beyond|roughly|approximately"
+    r"|с|со|от|по|к|ко|не|около|примерно|через|вокруг)"
+    rf" {_MARK}+"
+    rf"|{_MARK}+,? (?:or so|plus|или около того|плюс)(?!\w)",
+    re.IGNORECASE,
 )
-
-# With both tools for each of them, as many as may run for a question.
-MAX_PERIODS = 4
-
-_ALL_DATA = AllData(period="all_data")
-_SEPARATOR = re.compile(r"[\s.,:;!?()\"'«»„“”…-]+")
-_WORD = re.compile(r"[^\s,;!?()\"«»„“”…]+")
-_WITH = re.compile(r"(?:с|со) (?!начала)", re.IGNORECASE)
-_COMPARED_WITH = re.compile(
-    r"\b(?:than|to|with|vs|versus|чем|по сравнению)\W*$", re.IGNORECASE
+_COMPARED = re.compile(
+    rf"(?<!\w)(?:compar\w+|сравн\w+|vs|versus)(?!\w)|(?<!\w)(?:than|чем) {_MARK}",
+    re.IGNORECASE,
 )
-_BETWEEN = re.compile(r"(?:between|между)\s", re.IGNORECASE)
-_PREVIOUS = re.compile(r"\b(?:previous|предыдущ)", re.IGNORECASE)
-
-
-@dataclass(frozen=True)
-class QuestionScope:
-    """What the question is about: at least one period, each of them once."""
-
-    periods: tuple[Period, ...]
-    target_range: TargetRange
-    asked: QuestionValues
+_OWN_LIMIT = re.compile(
+    r"(?:(?<!\w)(?:above|over|below|under|than|between|from|выше|ниже|больше|меньше"
+    r"|более|менее|свыше|чем|между|от)|[<>])\W*[0-9]",
+    re.IGNORECASE,
+)
+# Not the one in "HbA1c".
+_NUMBER = re.compile(r"(?<![^\W\d_])[0-9][\w.,:/-]*(?<![.,:])")
 
 
 class QuestionError(ValueError):
@@ -60,125 +49,72 @@ class QuestionError(ValueError):
 
 
 class NotUnderstoodError(QuestionError):
-    """parts is empty if each word is known, but not what they mean together."""
+    """These parts say something about time, but not which period is meant."""
 
     def __init__(self, parts: list[str]) -> None:
-        super().__init__("Question not understood")
+        super().__init__("Period not understood")
         self.parts = parts
 
 
-class LimitsError(QuestionError):
-    """The limits are not positive, or the lower one is not below the upper one."""
+class SeveralPeriodsError(QuestionError):
+    """It names more than one period, or compares one with something."""
 
 
-class UnclearValuesError(QuestionError):
-    """The period is clear, but not which values are asked for."""
-
-    def __init__(self, unclear: Unclear) -> None:
-        super().__init__("Values not clear")
-        self.unclear = unclear
+class PartOfTimeError(QuestionError):
+    """It is about only some of the time in a period."""
 
 
-@dataclass(frozen=True)
-class _NamedPeriod:
-    period: Period
-    text: str
-    # What stands between it and the period before.
-    before: str
-
-    @property
-    def is_compared(self) -> bool:
-        """Whether it is the second part of a comparison, as in "than in November"."""
-        return _COMPARED_WITH.search(self.before) is not None or (
-            # "с ноябрем", but not "с 5 по 12 ноября".
-            _WITH.match(self.text) is not None and not isinstance(self.period, Dates)
-        )
+class OwnLimitsError(QuestionError):
+    """It asks how the average relates to a limit."""
 
 
-def read_question(question: str) -> QuestionScope:
-    """Return all data if every word is understood and none names a period."""
-    text = _normalise(question)
-    named: list[_NamedPeriod] = []
-    limits: dict[str, set[Decimal]] = {"lower_bound": set(), "upper_bound": set()}
-    known: set[str] = set()
-    unknown: list[str] = []
-    # The question with marks instead of periods and limits.
-    marked: list[str] = []
-    position = after_period = after_unknown = 0
+def read_period(question: str) -> Period:
+    """Return all data if nothing in the question is about time."""
+    text = _GREETING.sub(_blank, _normalise(question))
+    periods, rest = _find_periods(text)
 
-    while position < len(text):
-        if separator := _SEPARATOR.match(text, position):
-            marked.append(separator[0])
-            position = separator.end()
-            continue
+    # "At night in November" is about many nights.
+    is_repeated = Night(kind="night") in periods and len(periods) > 1
+    if is_repeated or names_part_of_time(rest):
+        raise PartOfTimeError("Part of the time")
+    if _OWN_LIMIT.search(rest):
+        raise OwnLimitsError("Own limits")
+    if len(periods) > 1 or (periods and _COMPARED.search(rest)):
+        raise SeveralPeriodsError("Several periods")
 
-        if found := match_asked_period(text, position):
-            period, end = found
-            if period is None:
-                raise NotUnderstoodError([text[position:end]])
-            before = text[after_period:position]
-            named.append(_NamedPeriod(period, text[position:end], before))
-            marked.append(PERIOD_MARK)
-            position = after_period = end
-            continue
-
-        for pattern, read in LIMITS:
-            if match := pattern.match(text, position):
-                named_limits = read(match)
-                for name, value in named_limits.items():
-                    limits[name].add(value)
-                marked.append(_mark_limits(named_limits))
-                break
-        else:
-            match = _match_known(text, position)
-            if match is not None:
-                known.add(match[0].lower())
-                marked.append(match[0])
-
-        if match is None:
-            match = _WORD.match(text, position)
-            assert match is not None
-            word = match[0].rstrip(".:'-").lower()
-            # "за полгода" is named together, because "за" alone tells nothing.
-            if unknown and text[after_unknown:position] == " ":
-                unknown[-1] += f" {word}"
-            else:
-                unknown.append(word)
-            after_unknown = position + len(word)
-
-        position = match.end()
-
-    if unknown:
-        raise NotUnderstoodError(list(dict.fromkeys(unknown)))
-
-    # "Average to November" is not about November.
-    if "to" in known and known.isdisjoint(COMPARE):
-        raise NotUnderstoodError([])
-
-    # "Compare my average between 5 and 12 November" can mean two days or all of them.
-    if not known.isdisjoint(COMPARE) and any(_BETWEEN.match(n.text) for n in named):
-        raise NotUnderstoodError([])
-
-    _check_together(named)
-    periods = tuple(dict.fromkeys(name.period for name in named))
-    if len(periods) > MAX_PERIODS:
-        raise NotUnderstoodError([])
-
-    periods = periods or (_ALL_DATA,)
-    target_range = _target_range(limits)
-    asked = read_values(
-        "".join(marked), period_count=len(periods), all_data=periods == (_ALL_DATA,)
+    doubtful = sorted(
+        match.span()
+        for pattern in (DOUBTFUL_WORDS, _CHANGED, _NUMBER)
+        for match in pattern.finditer(rest)
     )
-    if isinstance(asked, Unclear):
-        raise UnclearValuesError(asked)
+    if doubtful:
+        parts = [text[start:end] for start, end in doubtful]
+        raise NotUnderstoodError(list(dict.fromkeys(parts)))
 
-    return QuestionScope(periods, target_range, asked)
+    return periods[0] if periods else AllData(kind="all_data")
 
 
-def _mark_limits(limits: dict[str, Decimal]) -> str:
-    if len(limits) == 2:
-        return BETWEEN_MARK
-    return ABOVE_MARK if "upper_bound" in limits else BELOW_MARK
+def _find_periods(text: str) -> tuple[list[Period], str]:
+    """Return each period once, and the text with marks in place of them."""
+    periods: list[Period] = []
+    rest = ""
+    position = 0
+    while position < len(text):
+        is_inside_word = position > 0 and text[position - 1].isalnum()
+        found = None if is_inside_word else match_asked_period(text, position)
+        if found is None:
+            rest += text[position]
+            position += 1
+            continue
+
+        period, end = found
+        if period is None:
+            raise NotUnderstoodError([text[position:end]])
+        periods.append(period)
+        rest += _MARK * (end - position)
+        position = end
+
+    return list(dict.fromkeys(periods)), rest
 
 
 def _normalise(question: str) -> str:
@@ -186,69 +122,5 @@ def _normalise(question: str) -> str:
     return re.sub(r"\s+", " ", re.sub("[‒–—]", "-", fold(text)))
 
 
-def _match_known(text: str, position: int) -> re.Match[str] | None:
-    for pattern in PHRASES:
-        if match := pattern.match(text, position):
-            return match
-
-    match = _WORD.match(text, position)
-    if match is None:
-        return None
-
-    # A full stop, a colon or a dash can follow the word.
-    word = match[0].rstrip(".:'-").lower()
-    return match if word in WORDS else None
-
-
-def _check_together(named: list[_NamedPeriod]) -> None:
-    """Refuse periods that could mean something else together."""
-    if named and named[0].is_compared:
-        raise NotUnderstoodError([])
-
-    for first, second in pairwise(named):
-        # "Last week of last month" is neither of them.
-        between = set(re.findall(r"\w+", second.before.lower()))
-        listed = second.before.strip() == "," and type(first.period) is type(
-            second.period
-        )
-        if not (listed or between & CONNECTORS or second.is_compared):
-            raise NotUnderstoodError([])
-
-    # The month before in "November and the previous month" is October, whatever month
-    # it is now. Only next to "this month" it is the one before now.
-    for name in named:
-        kind = name.period.period
-        others = {other.period.period for other in named if other is not name}
-        if _PREVIOUS.search(name.text) and (
-            kind in others or not others <= {kind.replace("previous", "this")}
-        ):
-            raise NotUnderstoodError([])
-
-    # In "October and November 2025" the year can be meant for both.
-    periods = [name.period for name in named]
-    with_year = {
-        period.year is not None
-        for period in periods
-        if isinstance(period, Month | Dates)
-    }
-    # So can the month in "November 2024 and 2025".
-    bare_year = any(
-        isinstance(name.period, WholeYear) and name.text[0].isdigit() for name in named
-    )
-    if len(with_year) > 1 or (
-        bare_year and not all(isinstance(period, WholeYear) for period in periods)
-    ):
-        raise NotUnderstoodError([])
-
-
-def _target_range(limits: dict[str, set[Decimal]]) -> TargetRange:
-    if any(len(values) > 1 for values in limits.values()):
-        raise NotUnderstoodError([])
-
-    target_range = TargetRange(
-        **{name: value for name, values in limits.items() for value in values}
-    )
-    if not 0 < target_range.lower_bound < target_range.upper_bound:
-        raise LimitsError("Limits not in order")
-
-    return target_range
+def _blank(match: re.Match[str]) -> str:
+    return " " * len(match[0])

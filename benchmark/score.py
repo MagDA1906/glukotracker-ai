@@ -118,36 +118,40 @@ def _read_choices(
     if not calls:
         return Choice(), Choice()
 
+    def read(i: int) -> Choice:
+        return read_choice(
+            calls[i].get("requests"), question, ran=_ran(calls[i + 1 : i + 2])
+        )
+
     # A first call without requests is a wrong choice. Later ones explain.
-    first = read_choice(calls[0].get("requests"), question)
     chosen = [i for i, call in enumerate(calls) if call.get("requests") is not None]
-    ran = [i for i in chosen if not _was_rejected(calls[i + 1 : i + 2])]
-    if not chosen:
-        return first, first
-    return first, read_choice(calls[(ran or chosen)[-1]]["requests"], question)
+    ran = [i for i in chosen if _ran(calls[i + 1 : i + 2])]
+    return read(0), read((ran or chosen or [0])[-1])
 
 
-def _was_rejected(following: Sequence[Mapping[str, Any]]) -> bool:
-    """The model gets errors instead of results with its next call."""
+def _ran(following: Sequence[Mapping[str, Any]]) -> bool:
+    """The next call gives the model the result, or an error if it was rejected."""
     return any(
-        given.startswith('{"error"')
+        not given.startswith('{"error"')
         for call in following
         for given in call.get("given", ())
     )
 
 
 def read_choice(
-    requests: Sequence[Mapping[str, Any]] | None, question: Question
+    requests: Sequence[Mapping[str, Any]] | None, question: Question, *, ran: bool
 ) -> Choice:
-    """Compare the tools that the model requested with those of the question."""
-    names = [request["name"] for request in requests or ()]
+    """Compare what the model requested with the question.
+
+    Only an analysis of the period that the backend read as well is run.
+    """
+    names = {request["name"] for request in requests or ()}
     if question.expected != "answer":
-        return Choice(tool=names == ["report_unsupported_filter"])
-    if requests is None or names != ["get_statistics"]:
+        return Choice(tool=names == {"decline"})
+    if not requests or names != {"analyze_period"}:
         return Choice(tool=False)
-    return Choice(
-        tool=True, arguments=requests[0]["arguments"].get("values") == ["mean"]
-    )
+    metrics = {request["arguments"].get("metric") for request in requests}
+    return Choice(tool=True, arguments=ran and metrics == {question.metric})
 
 
 def _read_outcome(run: Mapping[str, Any]) -> Outcome:
@@ -214,8 +218,10 @@ class _Judge:
                 ] == [self.period.start, self.period.end]
             if not right:
                 yield f"tool_calls are for another period: {bounds}"
-            average = result.get("mean")
-            if average is not None and Decimal(str(average)) != self.expected.average:
+            average = result.get("average")
+            if self.expected.average != (
+                None if average is None else Decimal(str(average))
+            ):
                 yield f"tool_calls have the average {average}"
 
     def find_wrong_words(self) -> Iterator[str]:

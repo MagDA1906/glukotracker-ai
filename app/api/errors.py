@@ -8,8 +8,7 @@ from app.llm.provider import (
 )
 from app.services.assistant.errors import (
     ExplanationError,
-    ModelCallsUsedUpError,
-    NoResultError,
+    NoChoiceError,
 )
 from app.services.errors import DatasetNotFoundError
 
@@ -17,8 +16,7 @@ from app.services.errors import DatasetNotFoundError
 STATUS_CODES: dict[type[Exception], int] = {
     DatasetNotFoundError: status.HTTP_404_NOT_FOUND,
     LLMResponseError: status.HTTP_502_BAD_GATEWAY,
-    ModelCallsUsedUpError: status.HTTP_502_BAD_GATEWAY,
-    NoResultError: status.HTTP_502_BAD_GATEWAY,
+    NoChoiceError: status.HTTP_502_BAD_GATEWAY,
     ExplanationError: status.HTTP_502_BAD_GATEWAY,
     LLMUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     LLMTimeoutError: status.HTTP_504_GATEWAY_TIMEOUT,

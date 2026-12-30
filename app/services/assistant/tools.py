@@ -1,6 +1,6 @@
-"""The tools the model may request, and the results that the client gets."""
+"""The tools the model may request, and the result that the client gets."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -8,203 +8,141 @@ from enum import StrEnum
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
-from app.services.analytics.data_range import DataRange
-from app.services.analytics.statistics import (
-    ComparedValues,
-    GlucoseStatistics,
-    compare_statistics,
-)
-from app.services.analytics.time_in_range import (
-    TargetRange,
-    TimeInRangeStatistics,
-    compare_time_in_range,
-)
-from app.services.assistant.periods import Interval, Period
-from app.services.assistant.values import RangePart, RangeUnit, Statistic, Values
+from app.services.assistant.periods import Interval, MonthDay, Period
 
 # Fewer would reveal single values. It lowers that risk but does not remove it.
 MIN_MEASUREMENTS = 4
 # Percent of the period. With less Coverage the answer has to mention it.
 LOW_COVERAGE = 70
 
-_WHOLE_PERIODS_ONLY = (
-    " Never call it if the question is about only some of the time in a period:"
-    " values for the whole period would be misleading. Call"
-    " report_unsupported_filter instead."
-)
 
-_NO_ARGUMENTS = {"type": "object", "properties": {}, "additionalProperties": False}
-_PERIODS_OF_THE_QUESTION = (
-    " The periods are already taken from the question and are no argument, and the"
-    " result has every one of them. If there are two, it compares them as well."
-)
-_PARTS_NOTE = " Parts of the time come from get_time_in_range."
-_ONLY_ASKED_FOR = "Exactly those that the question asks for, no others."
+class Metric(StrEnum):
+    AVERAGE = "average"
 
 
-# The model misread periods, and nothing in its answers showed it. So it can name
-# neither a period nor a limit: the backend reads them from the question.
-class _Arguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class DeclineReason(StrEnum):
+    OTHER_CALCULATION = "other_calculation"
+    SEVERAL_QUESTIONS = "several_questions"
+    PART_OF_THE_TIME = "part_of_the_time"
+    UNCLEAR_PERIOD = "unclear_period"
+    MEDICAL = "medical"
+    OFF_TOPIC = "off_topic"
 
 
-class _StatisticsArguments(_Arguments):
-    values: list[Statistic] = Field(min_length=1)
+_KINDS = {
+    "all_data": "if the question names no period",
+    "today": "also «за день»",
+    "yesterday": "the calendar day",
+    "last_hours": "counted back from now, with n. «за сутки» is n 24",
+    "last_days": "counted back from now, with n: «за 10 дней», the last 10 days",
+    "last_weeks": "counted back from now, with n: «за неделю» and the last week, with"
+    " the, are n 1",
+    "last_months": "counted back from now, with n: «за месяц» and the last month are"
+    " n 1, «за полгода» is n 6, «за год» and the last year are n 12",
+    "this_week": "the calendar week, also «с начала недели»",
+    "previous_week": "the calendar week before: «на прошлой неделе», last week,"
+    " without the",
+    "this_month": "also «с начала месяца», since the start of the month",
+    "previous_month": "«в прошлом месяце», last month",
+    "this_year": "the calendar year: «в этом году», «с начала года», never «за год»",
+    "previous_year": "«в прошлом году», last year",
+    "month": "a month by its name, with month",
+    "year": "only a year named by its number, such as 2025, with year",
+    "dates": "one day or a range of days by their dates, with start and end",
+    "night": "one night: «ночью», «за ночь», «прошлой ночью», last night. With end if"
+    " it has a date: the day on which the night ends, so from 5 to 6 November is 11-06"
+    " and «ночью 5 ноября» is 11-05",
+}
 
+_PERIOD_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "The period exactly as the question names it. kind is one of these. "
+        + " ".join(f"{kind}: {meaning}." for kind, meaning in _KINDS.items())
+    ),
+    "properties": {
+        "kind": {"type": "string", "enum": list(_KINDS)},
+        "n": {"type": "integer", "description": "How many, only for last_*."},
+        "month": {"type": "integer", "description": "1 to 12, only for month."},
+        "year": {
+            "type": "integer",
+            "description": "Only if the question names a year. Never guess it.",
+        },
+        "start": {"type": "string", "description": "The first day as MM-DD."},
+        "end": {
+            "type": "string",
+            "description": "The last day as MM-DD, the same for one day.",
+        },
+    },
+    "required": ["kind"],
+}
 
-class _TimeInRangeArguments(_Arguments):
-    parts: list[RangePart] = Field(min_length=1)
-    units: list[RangeUnit] = Field(min_length=1)
-
-
-def _describe_parameters(**arguments: tuple[type[StrEnum], str]) -> dict[str, Any]:
-    """Every argument is a list of names, and none can be left out."""
-    return {
+ANALYZE_TOOL = ToolDefinition(
+    name="analyze_period",
+    description=(
+        "Calculate the average glucose of one period. Call it only if the question"
+        " asks for the average, the mean or what glucose usually is, and for nothing"
+        " else."
+    ),
+    parameters={
         "type": "object",
         "properties": {
-            name: {
-                "type": "array",
-                "items": {"type": "string", "enum": [item.value for item in names]},
-                "minItems": 1,
-                "description": description,
-            }
-            for name, (names, description) in arguments.items()
+            "metric": {"type": "string", "enum": [metric.value for metric in Metric]},
+            "period": _PERIOD_PARAMETERS,
         },
-        "required": list(arguments),
+        "required": ["metric", "period"],
         "additionalProperties": False,
-    }
+    },
+)
 
-
-DATA_RANGE_TOOL = ToolDefinition(
-    name="get_dataset_data_range",
+DECLINE_TOOL = ToolDefinition(
+    name="decline",
     description=(
-        "Get the times of the first and the last glucose measurement"
-        " and the number of measurements. It takes no arguments. Call it only if the"
-        " question asks which period the data covers."
+        "Call this if the average of one period is not exactly what is asked. The"
+        " backend then words the refusal."
     ),
-    parameters=_NO_ARGUMENTS,
+    parameters={
+        "type": "object",
+        "properties": {
+            "reason": {
+                "type": "string",
+                "enum": [reason.value for reason in DeclineReason],
+                "description": (
+                    "other_calculation: anything but an average, such as a minimum, a"
+                    " maximum or peak, how high or low it went, a number of"
+                    " measurements, time in, below or above a range, a general"
+                    " question about how glucose was, a comparison, a change, a moment"
+                    " or which period has data."
+                    " several_questions: an average and something else."
+                    " part_of_the_time: only some of the time in a period, such as"
+                    " every night, mornings, weekends, meals or an activity."
+                    " unclear_period: a period that is not exact, has no beginning or"
+                    " end, is only a part of another one, leaves something out or is"
+                    " an event."
+                    " medical: whether a value is good, a cause, a diagnosis or"
+                    " treatment."
+                    " off_topic: not about this data."
+                ),
+            }
+        },
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
 )
 
-STATISTICS_TOOL = ToolDefinition(
-    name="get_statistics",
-    description=(
-        "Get the mean, minimum and maximum glucose in mmol/L and the number of"
-        " measurements."
-        f"{_PERIODS_OF_THE_QUESTION}{_WHOLE_PERIODS_ONLY}"
-    ),
-    parameters=_describe_parameters(
-        values=(
-            Statistic,
-            f"{_ONLY_ASKED_FOR} mean is the average, minimum the lowest and maximum the"
-            " highest glucose.",
-        )
-    ),
-)
-
-TIME_IN_RANGE_TOOL = ToolDefinition(
-    name="get_time_in_range",
-    description=(
-        "Get how long glucose was in, below and above the target range, in percent and"
-        " in hours and minutes."
-        f"{_PERIODS_OF_THE_QUESTION}"
-        " So are the limits of the target range, and those are no argument either."
-        f"{_WHOLE_PERIODS_ONLY}"
-    ),
-    parameters=_describe_parameters(
-        parts=(
-            RangePart,
-            f"{_ONLY_ASKED_FOR} The time outside the target range is both below_range"
-            " and above_range.",
-        ),
-        units=(
-            RangeUnit,
-            "duration only for how long, how much time or how many hours. percentage"
-            " for percent, a share or how often, and alone if the question names no"
-            " unit, such as: time in range, time above 8. Both only if it names both.",
-        ),
-    ),
-)
-
-# It never runs: requesting it ends the work with tools. The real model tends to
-# request some tool even after it has decided to decline, so it needs one for that.
-UNSUPPORTED_FILTER_TOOL = ToolDefinition(
-    name="report_unsupported_filter",
-    description=(
-        "Call this, and no other tool, if the question is about only some of the time"
-        " in a period: a part of the day, clock times, some days of the week or the"
-        " time of an activity. Not for the last hours, which are a whole period. It"
-        " takes no arguments."
-    ),
-    parameters=_NO_ARGUMENTS,
-)
-
-TOOL_DEFINITIONS = (
-    UNSUPPORTED_FILTER_TOOL,
-    DATA_RANGE_TOOL,
-    STATISTICS_TOOL,
-    TIME_IN_RANGE_TOOL,
-)
+TOOL_DEFINITIONS = (ANALYZE_TOOL, DECLINE_TOOL)
 
 
 @dataclass(frozen=True)
-class DataRangeRequest:
-    """A valid request for the Data Range."""
+class Analysis:
+    """What the model chose to calculate."""
 
-
-@dataclass(frozen=True)
-class RequestedPeriod:
-    """A period of the question, with its bounds."""
-
-    period: Period
-    # None if there is no data that the period could cover.
-    interval: Interval | None
-
-    @property
-    def unfinished(self) -> bool:
-        return self.interval is not None and self.interval.unfinished
-
-
-@dataclass(frozen=True)
-class StatisticsRequest:
-    """A valid request for statistics of one period."""
-
-    requested: RequestedPeriod
-    values: tuple[Statistic, ...]
-
-
-@dataclass(frozen=True)
-class TimeInRangeRequest:
-    """A valid request for Time in Range of one period."""
-
-    requested: RequestedPeriod
-    target_range: TargetRange
-    parts: tuple[RangePart, ...]
-    units: tuple[RangeUnit, ...]
-
-
-@dataclass(frozen=True)
-class PeriodStatistics:
-    """Exact values, so that differences are not calculated from rounded ones."""
-
-    interval: Interval | None
-    statistics: GlucoseStatistics
-
-
-@dataclass(frozen=True)
-class PeriodTimeInRange:
-    """Exact values, like those of PeriodStatistics."""
-
-    interval: Interval | None
-    target_range: TargetRange
-    # None if the period has no duration.
-    statistics: TimeInRangeStatistics | None
-
-
-PeriodResult = PeriodStatistics | PeriodTimeInRange
-ValidRequest = DataRangeRequest | StatisticsRequest | TimeInRangeRequest
+    metric: Metric
+    # None if its arguments name no period, such as a month without its number.
+    period: Period | None
 
 
 @dataclass(frozen=True)
@@ -216,357 +154,144 @@ class ToolCall:
     result: dict[str, Any]
 
 
-class RejectedRequestsError(Exception):
-    """None of the requests may run. There is one error for each of them."""
-
-    def __init__(self, errors: list[str]) -> None:
-        super().__init__("Tool requests rejected")
-        self.errors = errors
+class RequestError(ValueError):
+    """Explains to the model what is wrong with its requests."""
 
 
-class _RequestError(ValueError):
-    """Explains to the model what is wrong with its request."""
+# Only the arguments that belong to the kind are read. A needless one cannot do harm,
+# because the period is compared with that of the question.
+class _PeriodArguments(BaseModel):
+    kind: str
+    n: int | None = None
+    month: int | None = None
+    year: int | None = None
+    start: MonthDay | None = None
+    end: MonthDay | None = None
 
 
-def reports_unsupported_filter(requests: Sequence[ToolRequest]) -> bool:
-    # Whatever the arguments are: a mistake in them does not make the filter work.
-    return any(request.name == UNSUPPORTED_FILTER_TOOL.name for request in requests)
+class _AnalysisArguments(BaseModel):
+    metric: str
+    period: dict[str, Any] = Field(default_factory=dict)
 
 
-def validate_requests(
-    requests: Sequence[ToolRequest],
-    *,
-    allowance: int,
-    periods: Sequence[RequestedPeriod],
-    target_range: TargetRange,
-    asked: Values,
-    is_first: bool,
-) -> list[list[ValidRequest]]:
-    """Return what to run for each request, or raise RejectedRequestsError.
+_PERIOD: TypeAdapter[Period] = TypeAdapter(Period)
 
-    A request for a period runs for all of them, so that none can be left out. The
-    first requests that run have to choose everything that is asked for, and none can
-    choose anything else.
-    """
-    valid: list[list[ValidRequest]] = []
-    errors: list[str | None] = []
-    chosen = Values()
+
+def read_choice(requests: Sequence[ToolRequest]) -> Analysis | DeclineReason:
+    """Return what the model chose, or raise RequestError if it is no choice."""
     for request in requests:
-        try:
-            runs, values = _validate(request, periods, target_range)
-        except _RequestError as error:
-            errors.append(str(error))
-            continue
+        if request.name == DECLINE_TOOL.name:
+            # Whatever else it requested: it has understood that this is not enough.
+            return _read_reason(request.arguments)
 
-        valid.append(runs)
-        chosen |= values
-        needless = values - asked
-        errors.append(
-            f"The question does not ask for: {needless}. Nothing was run. Leave out"
-            " only this and request everything else again."
-            if needless
-            else None
+    request = requests[0]
+    if any(other != request for other in requests):
+        raise RequestError(
+            "Call exactly one tool, once. If the question asks for more than one"
+            " average, call decline."
         )
+    if request.name != ANALYZE_TOOL.name:
+        names = " and ".join(tool.name for tool in TOOL_DEFINITIONS)
+        raise RequestError(f"Unknown tool. There are only {names}.")
 
-    unreadable = len(requests) - len(valid)
-    # What the unreadable ones were meant to choose is not known.
-    missing = asked - chosen if is_first and not unreadable else Values()
-
-    if sum(map(len, valid)) + unreadable > allowance:
-        rest = f"Too many requests: {allowance} more can run. Nothing was run."
-        missing = Values()
-    elif any(errors):
-        rest = (
-            "This request is valid but was not run, because another one is not. Repeat"
-            " it together with the corrected one."
-        )
-    elif missing:
-        rest = "This request is valid but was not run."
-    else:
-        return valid
-
-    addition = (
-        f" What the question asks for and you did not request: {missing}."
-        f"{_PARTS_NOTE if missing.time_in_range else ''}"
-        " Request everything it asks for in one step."
-        if missing
-        else ""
-    )
-    raise RejectedRequestsError([(error or rest) + addition for error in errors])
-
-
-def _validate(
-    request: ToolRequest, periods: Sequence[RequestedPeriod], target_range: TargetRange
-) -> tuple[list[ValidRequest], Values]:
-    """Return the runs, one for each period, and the values they are chosen for."""
     try:
-        if request.name == DATA_RANGE_TOOL.name:
-            _Arguments.model_validate(request.arguments)
-            return [DataRangeRequest()], Values(data_range=True)
-
-        if request.name == STATISTICS_TOOL.name:
-            values = _StatisticsArguments.model_validate(request.arguments).values
-            chosen = Values(frozenset(values))
-            in_order = tuple(value for value in Statistic if value in values)
-            return [StatisticsRequest(period, in_order) for period in periods], chosen
-
-        if request.name == TIME_IN_RANGE_TOOL.name:
-            arguments = _TimeInRangeArguments.model_validate(request.arguments)
-            parts = tuple(part for part in RangePart if part in arguments.parts)
-            units = tuple(unit for unit in RangeUnit if unit in arguments.units)
-            return [
-                TimeInRangeRequest(period, target_range, parts, units)
-                for period in periods
-            ], Values.of_time_in_range(parts, units)
+        arguments = _AnalysisArguments.model_validate(request.arguments)
     except ValidationError:
-        raise _RequestError(_explain_arguments(request.name)) from None
+        raise RequestError(
+            "Invalid arguments. analyze_period needs metric and period."
+        ) from None
+    if arguments.metric != Metric.AVERAGE:
+        # It understood that something else is asked for.
+        return DeclineReason.OTHER_CALCULATION
 
-    names = ", ".join(tool.name for tool in TOOL_DEFINITIONS)
-    raise _RequestError(f"Unknown tool. Available tools: {names}.")
+    return Analysis(Metric.AVERAGE, _read_period(arguments.period))
 
 
-def _explain_arguments(name: str) -> str:
-    [parameters] = [tool.parameters for tool in TOOL_DEFINITIONS if tool.name == name]
-    allowed = " and ".join(
-        f"{argument}, a list of {', '.join(schema['items']['enum'])}"
-        for argument, schema in parameters["properties"].items()
-    )
-    return (
-        "Invalid arguments. This tool takes"
-        f" {f'only {allowed}' if allowed else 'no arguments'}. Periods and limits are"
-        " taken from the question and cannot be changed."
-    )
+def _read_reason(arguments: dict[str, Any]) -> DeclineReason:
+    try:
+        return DeclineReason(arguments.get("reason", ""))
+    except ValueError:
+        return DeclineReason.OTHER_CALCULATION
+
+
+def _read_period(arguments: dict[str, Any]) -> Period | None:
+    given = {name: value for name, value in arguments.items() if value not in ("", 0)}
+    try:
+        period = _PeriodArguments.model_validate(given)
+        return _PERIOD.validate_python(
+            {"kind": period.kind, **_choose_arguments(period)}
+        )
+    except ValidationError:
+        return None
+
+
+def _choose_arguments(period: _PeriodArguments) -> dict[str, Any]:
+    start = period.start or period.end
+    end = period.end or period.start
+    match period.kind:
+        case "last_hours" | "last_days" | "last_weeks" | "last_months":
+            return {"n": period.n}
+        case "month":
+            return {"month": period.month, "year": period.year}
+        case "year":
+            return {"year": period.year}
+        case "dates":
+            year = period.year
+            # "From 28 December to 3 January 2026" has the year of its end.
+            if year is not None and start and end and end < start:
+                year -= 1
+            return {"start": start, "end": end, "year": year}
+        case "night":
+            return {"day": end, "year": period.year}
+        case _:
+            return {}
 
 
 def describe_arguments(
-    request: StatisticsRequest | TimeInRangeRequest, timezone: ZoneInfo
+    metric: Metric, period: Period, interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the period as the question named it, the choice of the model, the limits of
-    the question and the computed bounds.
-
-    For dates the bounds replace the first and the last day, so that start and end
-    mean the same for every period.
-    """
-    choice: dict[str, Any]
-    if isinstance(request, StatisticsRequest):
-        choice = {"values": list(request.values)}
-    else:
-        choice = {
-            "parts": list(request.parts),
-            "units": list(request.units),
-            **_describe_limits(request.target_range),
-        }
-
+    """Give the period as the question names it, and the computed bounds."""
     return {
-        **request.requested.period.model_dump(exclude_none=True),
-        **choice,
-        **_describe_bounds(request.requested.interval, timezone),
+        "metric": metric.value,
+        "period": period.model_dump(exclude_none=True),
+        **_describe_bounds(interval, timezone),
     }
 
 
-def describe_data_range(data_range: DataRange, timezone: ZoneInfo) -> dict[str, Any]:
-    return {
-        "first_measurement_at": _describe_moment(
-            data_range.first_measurement_at, timezone
-        ),
-        "last_measurement_at": _describe_moment(
-            data_range.last_measurement_at, timezone
-        ),
-        "measurement_count": data_range.measurement_count,
-    }
-
-
-def describe_statistics(
-    current: PeriodStatistics,
-    timezone: ZoneInfo,
+def describe_average(
     *,
-    earlier: Sequence[PeriodStatistics] = (),
-) -> dict[str, Any]:
-    """Give the values with the period they are for, or without them if too few.
-
-    The differences from the earlier periods come with them.
-    """
-    statistics = current.statistics
-    period = _describe_period(current.interval, timezone)
-
-    if (
-        statistics.count < MIN_MEASUREMENTS
-        or statistics.mean is None
-        or statistics.minimum is None
-        or statistics.maximum is None
-    ):
-        return {**period, **_describe_insufficient_data(statistics.count)}
-
-    return {
-        **period,
-        "mean": _round(statistics.mean),
-        "minimum": _round(statistics.minimum),
-        "maximum": _round(statistics.maximum),
-        "measurement_count": statistics.count,
-        **_describe_comparisons(
-            current.interval,
-            (
-                (other.interval, _compare_statistics(current, other))
-                for other in earlier
-            ),
-            timezone,
-        ),
-    }
-
-
-def describe_time_in_range(
-    current: PeriodTimeInRange,
-    timezone: ZoneInfo,
-    *,
-    earlier: Sequence[PeriodTimeInRange] = (),
-) -> dict[str, Any]:
-    """Give the shares and durations, or nothing of them if there is too little data.
-
-    Only the shares are compared with earlier periods: durations depend on how long
-    the periods are and how much of them is covered.
-    """
-    statistics = current.statistics
-    period = _describe_period(current.interval, timezone)
-
-    if (
-        statistics is None
-        or statistics.measurement_count < MIN_MEASUREMENTS
-        or statistics.in_range_percentage is None
-        or statistics.below_range_percentage is None
-        or statistics.above_range_percentage is None
-        or statistics.coverage_percentage is None
-    ):
-        count = statistics.measurement_count if statistics else 0
-        return {**period, **_describe_insufficient_data(count)}
-
-    return {
-        **period,
-        **_describe_limits(current.target_range),
-        "in_range_percentage": _round(statistics.in_range_percentage),
-        "below_range_percentage": _round(statistics.below_range_percentage),
-        "above_range_percentage": _round(statistics.above_range_percentage),
-        "in_range_duration": format_duration(statistics.in_range_duration),
-        "below_range_duration": format_duration(statistics.below_range_duration),
-        "above_range_duration": format_duration(statistics.above_range_duration),
-        "coverage_percentage": _round(statistics.coverage_percentage),
-        "covered_duration": format_duration(statistics.valid_duration),
-        "measurement_count": statistics.measurement_count,
-        "low_coverage": statistics.coverage_percentage < LOW_COVERAGE,
-        **_describe_comparisons(
-            current.interval,
-            (
-                (other.interval, _compare_time_in_range(current, other))
-                for other in earlier
-            ),
-            timezone,
-        ),
-    }
-
-
-def _compare_statistics(
-    current: PeriodStatistics, other: PeriodStatistics
-) -> dict[str, ComparedValues]:
-    comparison = compare_statistics(current.statistics, other.statistics)
-    # The difference would reveal values that were withheld.
-    if comparison is None or other.statistics.count < MIN_MEASUREMENTS:
-        return {}
-
-    return {
-        "mean": comparison.mean,
-        "minimum": comparison.minimum,
-        "maximum": comparison.maximum,
-    }
-
-
-def _compare_time_in_range(
-    current: PeriodTimeInRange, other: PeriodTimeInRange
-) -> dict[str, ComparedValues]:
-    if (
-        current.statistics is None
-        or other.statistics is None
-        or other.statistics.measurement_count < MIN_MEASUREMENTS
-    ):
-        return {}
-
-    comparison = compare_time_in_range(current.statistics, other.statistics)
-    if comparison is None:
-        return {}
-
-    return {
-        "in_range_percentage": comparison.in_range_percentage,
-        "below_range_percentage": comparison.below_range_percentage,
-        "above_range_percentage": comparison.above_range_percentage,
-    }
-
-
-def _describe_comparisons(
-    current: Interval | None,
-    compared: Iterable[tuple[Interval | None, Mapping[str, ComparedValues]]],
+    interval: Interval | None,
+    average: Decimal | None,
+    count: int,
+    coverage: Decimal | None,
     timezone: ZoneInfo,
 ) -> dict[str, Any]:
-    """Give compared_with, or nothing if there is no other period with values."""
-    comparisons: dict[Interval | None, dict[str, Any]] = {}
-    period = _describe_interval(current, timezone)
-    for interval, values_by_name in compared:
-        # A period can be requested again.
-        if not values_by_name or interval == current:
-            continue
-
-        other_period = _describe_interval(interval, timezone)
-        comparisons[interval] = other_period | {
-            name: _describe_compared(values, period, other_period)
-            for name, values in values_by_name.items()
-        }
-
-    return {"compared_with": list(comparisons.values())} if comparisons else {}
-
-
-def _describe_compared(
-    values: ComparedValues,
-    first_period: dict[str, str | None],
-    second_period: dict[str, str | None],
-) -> dict[str, Any]:
-    """Name the period with the higher value, which no sign can be misread for."""
-    difference = _round(values.difference)
-    higher_in = first_period if values.first > values.second else second_period
-    return {
-        "difference": difference,
-        # The values alone do not tell it: both can be the same after rounding.
-        "higher_in": higher_in if difference else None,
-    }
-
-
-def _describe_period(interval: Interval | None, timezone: ZoneInfo) -> dict[str, Any]:
-    """Give what the result of every tool with a period begins with."""
-    return {**_describe_interval(interval, timezone), "timezone": timezone.key}
-
-
-def _describe_insufficient_data(count: int) -> dict[str, Any]:
-    return {"measurement_count": count, "insufficient_data": True}
-
-
-def _describe_limits(target_range: TargetRange) -> dict[str, Any]:
-    return {
-        "lower_bound": float(target_range.lower_bound),
-        "upper_bound": float(target_range.upper_bound),
-    }
-
-
-def _describe_interval(
-    interval: Interval | None, timezone: ZoneInfo
-) -> dict[str, str | None]:
-    return {
+    """Give the average with its period, or without it if there is too little data."""
+    result = {
         **_describe_bounds(interval, timezone),
         **_describe_days(interval, timezone),
+        "timezone": timezone.key,
+        "measurement_count": count,
+    }
+    if count < MIN_MEASUREMENTS or average is None or coverage is None:
+        return {**result, "insufficient_data": True}
+
+    return {
+        **result,
+        "average": _round(average),
+        "coverage_percentage": _round(coverage),
+        "low_coverage": coverage < LOW_COVERAGE,
     }
 
 
 def _describe_bounds(
     interval: Interval | None, timezone: ZoneInfo
 ) -> dict[str, str | None]:
+    if interval is None:
+        return {"start": None, "end": None}
     return {
-        "start": _describe_moment(interval.start if interval else None, timezone),
-        "end": _describe_moment(interval.end if interval else None, timezone),
+        "start": _to_timezone(interval.start, timezone).isoformat(),
+        "end": _to_timezone(interval.end, timezone).isoformat(),
     }
 
 
@@ -585,28 +310,9 @@ def _describe_days(
     }
 
 
-def format_duration(duration: timedelta) -> str:
-    """Give whole minutes, half a minute rounded up, in hours and minutes."""
-    minutes = (duration + timedelta(seconds=30)) // timedelta(minutes=1)
-    hours, minutes = divmod(minutes, 60)
-    parts = [f"{hours} h"] if hours else []
-    if minutes or not hours:
-        parts.append(f"{minutes} min")
-
-    return " ".join(parts)
-
-
 def _round(value: Decimal) -> float:
     """Round to one decimal, as in the answer."""
     return float(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
-
-
-def _describe_moment(moment: datetime | None, timezone: ZoneInfo) -> str | None:
-    """Give the time in the User's time zone."""
-    if moment is None:
-        return None
-
-    return _to_timezone(moment, timezone).isoformat()
 
 
 def _to_timezone(moment: datetime, timezone: ZoneInfo) -> datetime:

@@ -1,18 +1,18 @@
 """Checks what the model wrote about the facts, and puts their values into it.
 
-Eight rules, the same as in docs/adr/0005. References, digits and the inserted values
-are exact. Everything else looks for known words: an unusual wording can still pass, so
-every one that is found belongs in the tests.
+The rules of docs/adr/0005, without those for percentages of the time and for several
+periods, which no answer has yet. References, digits and the inserted values are exact.
+Everything else looks for known words: an unusual wording can still pass, so every one
+that is found belongs in the tests.
 """
 
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum
 
 from app.services.assistant.facts import (
-    MEANINGS,
     Fact,
     FactKind,
     Facts,
@@ -22,19 +22,16 @@ from app.services.assistant.facts import (
 from app.services.assistant.period_names import is_same, match_named_period
 from app.services.assistant.periods import Period
 from app.services.assistant.text import CYRILLIC, fold
-from app.services.assistant.values import RangePart, RangeUnit, Statistic
+from app.services.assistant.vocabulary import TIME_WORDS
 from app.services.assistant.wordings import (
     ADDS_NOTHING,
     AFTER_VALUE,
     ALL_THE_TIME,
     AMOUNTS,
-    BARE_SIDE,
     BEFORE_DATES,
     BEFORE_PERIOD,
-    CALLED_LIMITS,
     CLAIMS,
     CLAUSE,
-    COMPARED_NEXT,
     CONTINUES,
     COVERED_PERIOD,
     DIRECTIONS,
@@ -43,34 +40,26 @@ from app.services.assistant.wordings import (
     LABEL_NAMES,
     LATIN,
     LETTER,
-    LIMITS_MARK,
     NEGATIONS,
     NUMBER_WORDS,
-    OF_PERIOD,
     OF_THE_TIME,
-    OTHER_TIMES,
     OUTSIDE,
-    PERIOD_MARK,
     PUNCTUATION,
     REFERENCE,
-    REPEATED_LIMIT,
-    SAYS_DATA,
     SENTENCE,
-    SHARE_OF_PERIOD,
-    SHORT_VERBS,
-    THAN,
     TOO_FEW_REASON,
-    TURNS_TO,
     UNIT_AFTER_VALUE,
     UNIT_SIGNS,
     VERB_NEXT,
-    WITH_PREPOSITION,
     YES_OR_NO,
     ValueName,
 )
 
 # The facts that have to be called what they are.
-_VALUES = (FactKind.VALUE, FactKind.DIFFERENCE, FactKind.COVERAGE)
+_CALLED = {
+    FactKind.AVERAGE: ValueName.AVERAGE,
+    FactKind.COVERAGE: ValueName.COVERAGE,
+}
 
 
 class Rule(Enum):
@@ -81,7 +70,6 @@ class Rule(Enum):
     NAMES = "names"
     PERIODS = "periods"
     COMPARISONS = "comparisons"
-    SHARES = "shares"
     CLAIMS = "claims"
     LANGUAGE = "language"
 
@@ -110,14 +98,13 @@ class Violations:
 
 
 @dataclass(frozen=True)
-class _Mark:
-    """A name or the dates of a period in the text."""
+class _Name:
+    """The name of a period in the text."""
 
     start: int
     end: int
-    # Empty for a period that the question does not have.
-    numbers: frozenset[int]
-    is_reference: bool = False
+    # Whether it is the one of the question.
+    is_own: bool
 
     @property
     def span(self) -> tuple[int, int]:
@@ -143,19 +130,17 @@ def insert_values(text: str, facts: Facts) -> str:
 
 
 def find_violations(
-    text: str, facts: Facts, *, periods: Sequence[Period], russian: bool
+    text: str, facts: Facts, *, period: Period, russian: bool
 ) -> Violations:
     """Return what is wrong with a text that is clean."""
-    return _Check(text, facts, periods, russian).run()
+    return _Check(text, facts, period, russian).run()
 
 
 class _Check:
-    def __init__(
-        self, text: str, facts: Facts, periods: Sequence[Period], russian: bool
-    ) -> None:
+    def __init__(self, text: str, facts: Facts, period: Period, russian: bool) -> None:
         self.text = _normalise(text)
         self.facts = facts
-        self.periods = periods
+        self.period = period
         self.russian = russian
         self.violations = Violations()
         self.uses = [
@@ -167,12 +152,10 @@ class _Check:
         self.own_words = REFERENCE.sub(_blank, self.text)
         self._leave_out_periods_of_coverage()
         self.names = self._find_names()
-        self.marks = self._find_marks()
-        self.compared = self._find_compared()
         self.sentences = [
             (match.start(), match.end()) for match in SENTENCE.finditer(self.own_words)
         ]
-        self.labels = list(LABEL.finditer(self._with_limits_marked()))
+        self.labels = list(LABEL.finditer(self.own_words))
         self.without_names = _blank_spans(
             self.own_words, [name.span for name in self.names]
         )
@@ -183,7 +166,6 @@ class _Check:
         self._check_names_of_values()
         self._check_periods()
         self._check_comparisons()
-        self._check_shares()
         self._check_claims()
         self._check_language()
         return self.violations
@@ -212,27 +194,18 @@ class _Check:
                 "Write no number yourself, neither in digits nor in words, also not in"
                 " the name of a period",
             )
-            if "limits" in self.facts and REPEATED_LIMIT.search(self.own_words):
-                self._add(
-                    Rule.NUMBERS,
-                    "Never repeat a limit of the question: call it the target range and"
-                    " write {limits} after it",
-                )
-            for number, period in enumerate(self.periods, start=1):
-                if is_named_by_reference(period):
-                    name = name_by_reference(number, russian=self.russian)
-                    self._add(Rule.NUMBERS, f'Call the period p{number} only "{name}"')
+            self._add_name_of_period(Rule.NUMBERS)
         if UNIT_SIGNS.search(self.own_words) or any(
             UNIT_AFTER_VALUE.match(self.own_words, use.end)
             for use in self.uses
-            if use.fact.kind in (FactKind.VALUE, FactKind.DIFFERENCE, FactKind.COVERAGE)
+            if use.fact.kind in _CALLED
         ):
             self._add(
                 Rule.NUMBERS,
                 "Write no unit and no percent sign: the references have them already",
             )
 
-    # 3. Each value is called what it is, and dates and limits have their place.
+    # 3. Each value is called what it is, and the dates have their place.
     def _check_names_of_values(self) -> None:
         was = "было" if self.russian else "was"
         others, unused = self._match_labels()
@@ -248,42 +221,25 @@ class _Check:
                 f'"{label[0]}" is said of no value: leave it out, and never say'
                 " yourself whether a value is in, above or below the range",
             )
-        if OUTSIDE.search(self.own_words) and not {
-            RangePart.BELOW_RANGE,
-            RangePart.ABOVE_RANGE,
-        } <= {fact.measure for fact in self.facts.values()}:
+        if OUTSIDE.search(self.own_words):
             self._add(
                 Rule.NAMES,
                 "The time outside the target range is not asked for: do not name it",
             )
         for use in self.uses:
-            if use.fact.kind in _VALUES and self._stands_for_a_period(use):
+            if use.fact.kind in _CALLED and self._stands_for_a_period(use):
                 self._add(
                     Rule.NAMES,
                     f"{_quote(use)}: it is no date. Never write it in brackets or"
                     f' directly after the name of a period, but such as "{was}'
                     f' {_quote(use)}"',
                 )
-            match use.fact.kind:
-                case FactKind.DATA_RANGE:
-                    if not SAYS_DATA.search(self.own_words, *self._sentence_of(use)):
-                        self._add(
-                            Rule.NAMES, f"{_quote(use)}: say that it is about data"
-                        )
-                case FactKind.LIMITS:
-                    if not CALLED_LIMITS.search(self._between_uses(use)):
-                        self._add(
-                            Rule.NAMES,
-                            f"{_quote(use)}: write it directly after the words for the"
-                            " target range",
-                        )
-                case FactKind.PERIOD:
-                    if not self._has_its_place(use):
-                        self._add(
-                            Rule.NAMES,
-                            f"{_quote(use)}: write it only directly after the name of"
-                            " its own period",
-                        )
+            if use.fact.kind is FactKind.PERIOD and not self._has_its_place(use):
+                self._add(
+                    Rule.NAMES,
+                    f"{_quote(use)}: write it only directly after the name of the"
+                    " period",
+                )
 
     def _match_labels(self) -> tuple[list[_Use], list[re.Match[str]]]:
         """Find the values without their name, and the names without their value."""
@@ -292,7 +248,7 @@ class _Check:
         used: set[int] = set()
         # What the value before was called. "This" and "that" refer to it.
         earlier: ValueName | None = None
-        values = [use for use in self.uses if use.fact.kind in _VALUES]
+        values = [use for use in self.uses if use.fact.kind in _CALLED]
         for index, use in enumerate(values):
             start, end = self._sentence_of(use)
             if index:
@@ -304,14 +260,18 @@ class _Check:
                 used.add(label)
             elif not self._needs_no_name(use, start, earlier):
                 others.append(use)
-            earlier = _what_to_call(use.fact)
+            earlier = _CALLED[use.fact.kind]
 
+        # The word for measurements has other uses. "The data covers all of it" is a
+        # claim, unless the Coverage is given.
+        repeatable = {ValueName.MEASUREMENT_COUNT}
+        if FactKind.COVERAGE in self.facts:
+            repeatable.add(ValueName.COVERAGE)
         unused = [
             label
             for index, label in enumerate(self.labels)
             if label.start() not in used
-            # The words for measurements and data have other uses.
-            and _name_of(label) not in (Statistic.MEASUREMENT_COUNT, FactKind.COVERAGE)
+            and _name_of(label) not in repeatable
             # What cannot be calculated can be named.
             and not self._only_denies(self._sentence_at(label.start()))
             and not self._is_repeated(index, used)
@@ -331,7 +291,7 @@ class _Check:
             (
                 label.start()
                 for label in candidates
-                if _name_of(label) == _what_to_call(use.fact)
+                if _name_of(label) is _CALLED[use.fact.kind]
                 and label.start() not in used
             ),
             None,
@@ -339,9 +299,8 @@ class _Check:
 
     def _needs_no_name(self, use: _Use, start: int, earlier: ValueName | None) -> bool:
         """Tell whether it is clear what the value is, and nothing else is said."""
-        own = _what_to_call(use.fact)
         return (
-            own in (earlier, Statistic.MEASUREMENT_COUNT)
+            _CALLED[use.fact.kind] is earlier
             and CONTINUES.fullmatch(self.without_names, start, use.start) is not None
         )
 
@@ -360,15 +319,15 @@ class _Check:
             and not any(
                 label.end() <= use.start < following.start()
                 for use in self.uses
-                if use.fact.kind in _VALUES
+                if use.fact.kind in _CALLED
             )
         )
 
     def _stands_for_a_period(self, use: _Use) -> bool:
         """Tell whether the value stands where a period or its dates belong."""
-        is_glucose = use.fact.kind is FactKind.VALUE and use.fact.unit is None
         return (
-            is_glucose and BEFORE_PERIOD.search(self._between_uses(use)) is not None
+            use.fact.kind is FactKind.AVERAGE
+            and BEFORE_PERIOD.search(self._between_uses(use)) is not None
         ) or any(
             name.end <= use.start and self.text[name.end : use.start].strip() == "("
             for name in self.names
@@ -383,13 +342,7 @@ class _Check:
             if name.end <= use.start and not self.text[name.end : use.start].strip(
                 PUNCTUATION
             ):
-                return use.fact.period in name.numbers
-            if (
-                name.start >= use.end
-                and self.text[use.end : name.start].strip() == "("
-                and use.fact.period not in name.numbers
-            ):
-                return False
+                return name.is_own
 
         gap = self._between_uses(use).strip(PUNCTUATION)
         if gap:
@@ -398,135 +351,29 @@ class _Check:
         begins = not self.text[start : use.start].strip(PUNCTUATION)
         return begins and not VERB_NEXT.match(self.own_words, use.end)
 
-    # 4. Every period is one of the question, and each value stands after its own.
+    # 4. Every period is the one of the question.
     def _check_periods(self) -> None:
-        if any(not name.numbers for name in self.names) or OTHER_TIMES.search(
+        if any(not name.is_own for name in self.names) or TIME_WORDS.search(
             self.without_names
         ):
             self._add(
                 Rule.PERIODS,
                 "Name no time and no period that the question does not have, and call"
-                " a period as the question does",
+                " the period as you were told",
             )
-        if len(self.periods) == 1:
-            return
+            self._add_name_of_period(Rule.PERIODS)
 
-        for use in self.uses:
-            fact = use.fact
-            if fact.period is None or fact.kind is FactKind.PERIOD:
-                continue
+    def _add_name_of_period(self, rule: Rule) -> None:
+        if is_named_by_reference(self.period):
+            name = name_by_reference(russian=self.russian)
+            self._add(rule, f'Call the period only "{name}"')
 
-            if fact.other is not None:
-                if not self._is_compared(use, fact.period, fact.other):
-                    self._add(
-                        Rule.PERIODS,
-                        f"{_quote(use)}: name p{fact.period} before it, and directly"
-                        f" after it p{fact.other} as what it is compared with",
-                    )
-            elif not self._is_last_named(use.start, fact.period):
-                self._add(
-                    Rule.PERIODS,
-                    f"{_quote(use)}: name its period p{fact.period} before it, and no"
-                    " other period in between",
-                )
-
-    def _is_last_named(self, position: int, number: int) -> bool:
-        """Tell whether what stands there is said of this period, the last one named."""
-        earlier = [mark for mark in self.marks if mark.end <= position]
-        if not earlier or earlier[-1].numbers != {number}:
-            return False
-
-        last = earlier[-1]
-        if last in self.compared and not TURNS_TO.search(
-            self.own_words, last.end, position
-        ):
-            # "Compared with last week, the average was": it is that of the other.
-            return False
-
-        # "In October, as in November, the average was": of which one?
-        begin, _ = self._sentence_at(last.start)
-        others = [
-            mark
-            for mark in earlier
-            if mark.numbers != last.numbers and mark.start >= begin
-        ]
-        return (
-            not others
-            or (others[-1] in self.compared and last not in self.compared)
-            # With a value of its own, the other one is finished.
-            or any(
-                begin <= use.start < last.start
-                for use in self.uses
-                if use.fact.kind in (*_VALUES, FactKind.TOO_FEW)
-            )
-        )
-
-    def _is_compared(self, use: _Use, first: int, second: int) -> bool:
-        """Tell whether it is said of the first period, compared with the second."""
-        start, end = self._sentence_of(use)
-        subjects = [
-            mark
-            for mark in self.marks
-            if mark.end <= use.start and mark not in self.compared
-        ]
-        if not subjects or subjects[-1].numbers != {first}:
-            return False
-
-        # "This" is the value before, so it has to be of the first period.
-        values = [
-            other
-            for other in self.uses
-            if subjects[-1].end <= other.start < use.start
-            and other.fact.kind in _VALUES
-        ]
-        if values and values[-1].fact.period != first:
-            return False
-
-        after = [mark for mark in self.marks if use.end <= mark.start < end]
-        before = [mark for mark in self.compared if start <= mark.start < use.start]
-        if after and after[0] in self.compared:
-            return after[0].numbers == {second}
-        # "Compared with last week, when it was" is said of last week.
-        return (
-            bool(before)
-            and before[-1].numbers == {second}
-            and not TURNS_TO.search(self.own_words, before[-1].end, use.start)
-        )
-
-    def _find_compared(self) -> list[_Mark]:
-        """Find the periods after words such as "than", with their dates."""
-        compared: list[_Mark] = []
-        previous: _Mark | None = None
-        for mark in self.marks:
-            follows = (
-                previous is not None
-                and previous in compared
-                and mark.is_reference
-                and not self.own_words[previous.end : mark.start].strip(PUNCTUATION)
-            )
-            # «с ноябрем» has the preposition of «по сравнению с» in it.
-            text = self.own_words[max(0, mark.start - 100) : mark.start]
-            name = self.own_words[mark.start : mark.end].lower()
-            if (
-                follows
-                or COMPARED_NEXT.search(text)
-                or (
-                    name.startswith(("с ", "со "))
-                    and re.search(r"сравнени\w+\s*$", text, re.IGNORECASE)
-                )
-            ):
-                compared.append(mark)
-            previous = mark
-        return compared
-
-    # 5. Directions and amounts come from the backend.
+    # 5. The model compares nothing.
     def _check_comparisons(self) -> None:
         text = self._without_labels()
-        if DIRECTIONS.search(text) or self._has_unexplained_side():
+        if DIRECTIONS.search(text):
             self._add(
-                Rule.COMPARISONS,
-                "Write no difference, change or direction in your own words: only the"
-                " references with than or same in their name state one",
+                Rule.COMPARISONS, "Write no difference, change, comparison or direction"
             )
         # "All the time" can also be read as the name of all data.
         if AMOUNTS.search(text) or ALL_THE_TIME.search(self.own_words):
@@ -535,79 +382,8 @@ class _Check:
             YES_OR_NO.search(self.own_words[start:end]) for start, end in self.sentences
         ):
             self._add(Rule.COMPARISONS, "Do not answer with yes or no")
-        for match in THAN.finditer(self.own_words):
-            before = [use for use in self.uses if use.end <= match.start()]
-            if not before or before[-1].fact.kind is not FactKind.DIFFERENCE:
-                self._add(
-                    Rule.COMPARISONS,
-                    "Write than only after a reference that states a difference",
-                )
 
-    def _has_unexplained_side(self) -> bool:
-        """Tell whether "above" alone could be a comparison and not a part of time."""
-        for label in self.labels:
-            if not BARE_SIDE.fullmatch(label[0]):
-                continue
-
-            part = _name_of(label)
-            if not any(
-                use.fact.measure is part
-                and (
-                    SHORT_VERBS.fullmatch(self.text, label.end(), use.start)
-                    or AFTER_VALUE.fullmatch(self.text, use.end, label.start())
-                )
-                for use in self.uses
-            ):
-                return True
-
-        return False
-
-    # 6. A percentage of the time that has data is not one of the period.
-    def _check_shares(self) -> None:
-        shares = [
-            use
-            for use in self.uses
-            if use.fact.unit is RangeUnit.PERCENTAGE
-            or (use.fact.kind is FactKind.DIFFERENCE and use.fact.measure in _PARTS)
-        ]
-        # "Of November" and «ноября», but not "in November" or "yesterday".
-        possessive = [
-            name
-            for name in self.names
-            if (text := self.own_words[name.start : name.end].lower()).startswith("of ")
-            or (self.russian and not WITH_PREPOSITION.match(text))
-            and text not in ("вчера", "сегодня")
-        ]
-        # "Of {p1}" is no name, but it means the same.
-        marked = _blank_spans(
-            self.own_words,
-            [
-                *(name.span for name in possessive),
-                *(
-                    use.span
-                    for use in self.uses
-                    if use.fact.kind is FactKind.PERIOD
-                    and re.search(r"\bof $", self.own_words[: use.start])
-                ),
-            ],
-            PERIOD_MARK,
-        )
-        called = any(OF_PERIOD.match(marked, use.end) for use in shares)
-        for match in SHARE_OF_PERIOD.finditer(marked):
-            following = [
-                use
-                for use in self.uses
-                if use.start >= match.end() and use.fact.kind in _VALUES
-            ]
-            called |= not following or following[0].fact.kind is not FactKind.COVERAGE
-        if called:
-            self._add(
-                Rule.SHARES,
-                "A percentage in, below or above the range is one of the time that has"
-                " data. Never call it a percentage of the period or of measurements",
-            )
-
-    # 7. The answer describes the facts and nothing else.
+    # 6. The answer describes the facts and nothing else.
     def _check_claims(self) -> None:
         text = without_labels = self._without_labels()
         for start, end in self.sentences:
@@ -647,15 +423,12 @@ class _Check:
                 yield self.own_words[position : part.end()].strip(PUNCTUATION)
 
     def _only_denies(self, sentence: tuple[int, int]) -> bool:
-        """Tell whether it only says that there are too few measurements or none."""
+        """Tell whether it only says that there are too few measurements."""
         start, end = sentence
         facts = [use.fact for use in self.uses if start <= use.start < end]
-        return any(
-            fact.kind is FactKind.TOO_FEW or fact.reference == "no_data"
-            for fact in facts
-        ) and not any(fact.kind in _VALUES for fact in facts)
+        return any(fact.kind is FactKind.TOO_FEW for fact in facts)
 
-    # 8. In the language of the question.
+    # 7. In the language of the question.
     def _check_language(self) -> None:
         own, other = (CYRILLIC, "Russian") if self.russian else (LATIN, "English")
         letters = LETTER.findall(self.own_words)
@@ -681,7 +454,7 @@ class _Check:
                     + self.own_words[found.end() :]
                 )
 
-    def _find_names(self) -> list[_Mark]:
+    def _find_names(self) -> list[_Name]:
         """Find the periods in words, with the vocabulary that reads questions."""
         names = []
         position = 0
@@ -696,40 +469,11 @@ class _Check:
                 continue
 
             period, end = found
-            numbers = frozenset(
-                number
-                for number, asked in enumerate(self.periods, start=1)
-                if period is not None and is_same(period, asked)
-            )
-            names.append(_Mark(position, end, numbers))
+            is_own = period is not None and is_same(period, self.period)
+            names.append(_Name(position, end, is_own))
             position = end
 
         return names
-
-    def _find_marks(self) -> list[_Mark]:
-        """Return the names and the dates of periods that tell which one is meant."""
-        dates = [
-            _Mark(use.start, use.end, frozenset({use.fact.period or 0}), True)
-            for use in self.uses
-            if use.fact.kind is FactKind.PERIOD
-        ]
-        names = []
-        for name in self.names:
-            if len(name.numbers) > 1:
-                # November of which year? The dates tell it, if they follow.
-                own = [
-                    mark
-                    for mark in dates
-                    if mark.start >= name.end
-                    and not self.text[name.end : mark.start].strip(PUNCTUATION)
-                    and mark.numbers <= name.numbers
-                ]
-                if not own:
-                    continue
-                name = replace(name, numbers=own[0].numbers)
-            names.append(name)
-
-        return sorted([*names, *dates], key=lambda mark: mark.start)
 
     def _sentence_of(self, use: _Use) -> tuple[int, int]:
         return self._sentence_at(use.start)
@@ -746,16 +490,9 @@ class _Check:
         earlier = [other.end for other in self.uses if other.end <= use.start]
         return self.own_words[max([start, *earlier]) : use.start]
 
-    def _with_limits_marked(self) -> str:
-        limits = [use.span for use in self.uses if use.fact.kind is FactKind.LIMITS]
-        return _blank_spans(self.own_words, limits, LIMITS_MARK)
-
     def _without_labels(self) -> str:
         """Leave out what values are called: "lowest" is no judgement."""
         return _blank_spans(self.without_names, [m.span() for m in self.labels])
-
-
-_PARTS = tuple(RangePart)
 
 
 def _normalise(text: str) -> str:
@@ -767,15 +504,10 @@ def _blank(match: re.Match[str]) -> str:
     return " " * len(match[0])
 
 
-def _blank_spans(text: str, spans: Iterable[tuple[int, int]], filler: str = "") -> str:
+def _blank_spans(text: str, spans: Iterable[tuple[int, int]]) -> str:
     for start, end in spans:
-        length = end - start
-        text = text[:start] + filler.ljust(length)[:length] + text[end:]
+        text = text[:start] + " " * (end - start) + text[end:]
     return text
-
-
-def _what_to_call(fact: Fact) -> ValueName | None:
-    return FactKind.COVERAGE if fact.kind is FactKind.COVERAGE else fact.measure
 
 
 def _name_of(label: re.Match[str]) -> ValueName:
@@ -783,13 +515,13 @@ def _name_of(label: re.Match[str]) -> ValueName:
 
 
 def _describe(fact: Fact) -> str:
-    if fact.measure is None:
+    if fact.kind is FactKind.COVERAGE:
         return "how much of the period the data covers"
-    return MEANINGS[fact.measure]
+    return "the average glucose"
 
 
 def _quote(use: _Use) -> str:
-    return f"{{{use.fact.reference}}}"
+    return f"{{{use.fact.kind.value}}}"
 
 
 def _list(references: Sequence[str]) -> str:

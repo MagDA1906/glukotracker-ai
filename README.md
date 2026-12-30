@@ -61,12 +61,14 @@ Requires Python 3.12+ and Docker with Compose.
    curl -X POST http://127.0.0.1:8000/api/v1/datasets/$DATASET_ID/ask \
      -H "Authorization: Bearer $TOKEN" \
      -H "Content-Type: application/json" \
-     -d '{"question": "What period does my data cover?", "timezone": "Europe/Berlin"}'
+     -d '{"question": "What was my average glucose last week?", "timezone": "Europe/Berlin"}'
    ```
 
    An answer can take a minute or longer, depending on the machine.
 
-   Questions can be in Russian or English. If the backend does not understand every word of a question, it gives no values and asks for another wording, because they could be for the wrong period. If it is not clear which value is meant, it asks back. The model chooses what to calculate and words the answer, but it never sees a value: the backend checks the text and puts every number and date into it. The [architecture overview](docs/architecture/overview.md#reading-the-question) describes the wordings.
+   Questions can be in Russian or English. For now the assistant answers questions about **the average of one period**, such as "yesterday", "in the last 10 days", "in November" or "last night". It declines everything else, such as minimum and maximum, time in range and comparisons, which have their own endpoints.
+
+   The model decides what is asked. The period is read twice, by the model and by the backend, and there is an answer only if both agree. Otherwise you are asked which period you mean. The model never sees a value: the backend checks its text and puts every number and date into it. The [architecture overview](docs/architecture/overview.md#7-assistant) has the details.
 
 Optional settings, from the environment or `.env`:
 

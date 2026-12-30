@@ -37,23 +37,23 @@ def data_range(first: datetime, last: datetime) -> DataRange:
     ("period", "start"),
     [
         (
-            LastDays(period="last_days", n=1),
+            LastDays(kind="last_days", n=1),
             datetime(2026, 12, 25, 10, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastDays(period="last_days", n=30),
+            LastDays(kind="last_days", n=30),
             datetime(2026, 11, 26, 10, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastHours(period="last_hours", n=1),
+            LastHours(kind="last_hours", n=1),
             datetime(2026, 12, 26, 9, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastHours(period="last_hours", n=36),
+            LastHours(kind="last_hours", n=36),
             datetime(2026, 12, 24, 22, 30, 15, 123456, tzinfo=UTC),
         ),
         (
-            LastWeeks(period="last_weeks", n=2),
+            LastWeeks(kind="last_weeks", n=2),
             datetime(2026, 12, 12, 10, 30, 15, 123456, tzinfo=UTC),
         ),
     ],
@@ -70,7 +70,7 @@ def test_last_hours_days_and_weeks_are_exact_durations_until_now(
 @pytest.mark.parametrize("n", [10**6, 10**30])
 def test_period_before_the_calendar_is_an_error(period: str, n: int):
     with pytest.raises(PeriodError, match="n is too large"):
-        compute(PERIOD.validate_python({"period": period, "n": n}), NOW)
+        compute(PERIOD.validate_python({"kind": period, "n": n}), NOW)
 
 
 FIRST = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
@@ -93,7 +93,7 @@ FIRST = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
 def test_all_data_ends_15_minutes_after_the_last_measurement_or_now(
     last: datetime, end: datetime
 ):
-    interval = compute(AllData(period="all_data"), NOW, data=data_range(FIRST, last))
+    interval = compute(AllData(kind="all_data"), NOW, data=data_range(FIRST, last))
 
     assert interval == Interval(FIRST, end)
 
@@ -108,7 +108,7 @@ def test_all_data_ends_15_minutes_after_the_last_measurement_or_now(
     ids=["empty", "starts now", "starts in the future"],
 )
 def test_all_data_without_data_before_now_has_no_interval(data: DataRange):
-    assert compute(AllData(period="all_data"), NOW, data=data) is None
+    assert compute(AllData(kind="all_data"), NOW, data=data) is None
 
 
 PERIOD: TypeAdapter[Period] = TypeAdapter(Period)
@@ -119,7 +119,7 @@ def compute_calendar(
 ) -> tuple[str, str]:
     """Take now and give the bounds in UTC, written as 2026-12-26 10:30."""
     interval = compute(
-        PERIOD.validate_python({"period": period, **arguments}),
+        PERIOD.validate_python({"kind": period, **arguments}),
         datetime.fromisoformat(now).replace(tzinfo=UTC),
         timezone,
     )
@@ -587,3 +587,79 @@ def test_month_that_begins_before_the_calendar_is_an_error():
     # In UTC this would be in the year 0.
     with pytest.raises(PeriodError, match="year 1"):
         compute_calendar("2026-12-26 10:30", "Asia/Tokyo", "month", month=1, year=1)
+
+
+@pytest.mark.parametrize(
+    ("now", "timezone", "arguments", "start", "end"),
+    [
+        # Without a day it is the night of today.
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            {},
+            "2026-12-25 23:00",
+            "2026-12-26 05:00",
+        ),
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            {"day": "11-05"},
+            "2026-11-04 23:00",
+            "2026-11-05 05:00",
+        ),
+        # Already 1 January in Tokyo.
+        ("2026-12-31 23:30", "Asia/Tokyo", {}, "2026-12-31 15:00", "2026-12-31 21:00"),
+        (
+            "2027-01-05 10:30",
+            "Europe/Berlin",
+            {"day": "12-31"},
+            "2026-12-30 23:00",
+            "2026-12-31 05:00",
+        ),
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            {"day": "11-05", "year": 2024},
+            "2024-11-04 23:00",
+            "2024-11-05 05:00",
+        ),
+        # Clocks changed at 02:00 and at 03:00: 5 and 7 hours.
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            {"day": "03-29"},
+            "2026-03-28 23:00",
+            "2026-03-29 04:00",
+        ),
+        (
+            "2026-12-26 10:30",
+            "Europe/Berlin",
+            {"day": "10-25"},
+            "2026-10-24 22:00",
+            "2026-10-25 05:00",
+        ),
+    ],
+)
+def test_night_is_from_midnight_to_six_of_one_day(
+    now: str, timezone: str, arguments: dict[str, Any], start: str, end: str
+):
+    assert compute_calendar(now, timezone, "night", **arguments) == (start, end)
+
+
+def test_night_that_has_not_finished_is_cut_at_now():
+    now = datetime(2026, 12, 26, 3, 30, tzinfo=UTC)
+
+    interval = compute(PERIOD.validate_python({"kind": "night"}), now)
+
+    assert interval is not None
+    assert (interval.end, interval.unfinished) == (now, True)
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"day": "02-30"}, {"day": "11-05", "year": 2027}]
+)
+def test_night_that_does_not_exist_or_has_not_begun_is_an_error(
+    arguments: dict[str, Any],
+):
+    with pytest.raises(PeriodError):
+        compute_calendar("2026-12-26 10:30", "UTC", "night", **arguments)

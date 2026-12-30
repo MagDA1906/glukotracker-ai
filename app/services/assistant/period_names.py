@@ -8,6 +8,7 @@ from app.services.assistant.periods import (
     LastHours,
     LastWeeks,
     Month,
+    Night,
     Period,
 )
 from app.services.assistant.vocabulary import PERIODS, PhraseError
@@ -41,25 +42,27 @@ def match_named_period(text: str, position: int) -> tuple[Period | None, int] | 
     if match := RUSSIAN_CALENDAR.match(text, position):
         which = "this" if match["which"].lower() in ("эт", "текущ") else "previous"
         name = f"{which}_{UNIT_NAMES[match['unit'].lower()]}"
-        return _PERIOD_ADAPTER.validate_python({"period": name}), match.end()
+        return _PERIOD_ADAPTER.validate_python({"kind": name}), match.end()
 
     if match := ALL_DATA.match(text, position):
-        return AllData(period="all_data"), match.end()
+        return AllData(kind="all_data"), match.end()
 
     if found := match_asked_period(text, position):
         return found
 
     for month, pattern in enumerate(RUSSIAN_MONTHS, start=1):
         if match := pattern.match(text, position):
-            return Month(period="month", month=month), match.end()
+            return Month(kind="month", month=month), match.end()
 
     return None
 
 
 def is_same(named: Period, asked: Period) -> bool:
-    """Tell whether the name fits the period. It can leave out the year."""
+    """Tell whether the name fits the period. It can leave out the year or the date."""
     if isinstance(named, Month) and isinstance(asked, Month):
         return named.month == asked.month and named.year in (None, asked.year)
+    if isinstance(named, Night) and isinstance(asked, Night):
+        return named.day in (None, asked.day) and named.year in (None, asked.year)
     if (hours := _hours_of(named)) is not None:
         return hours == _hours_of(asked)
     return named == asked
