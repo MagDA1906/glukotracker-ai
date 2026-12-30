@@ -121,9 +121,9 @@ def test_days_and_times_are_those_of_the_user():
 @pytest.mark.parametrize(
     ("count", "russian", "english"),
     [
-        (0, "0 измерений – слишком мало", "0 measurements, too few"),
-        (1, "1 измерение – слишком мало", "1 measurement, too few"),
-        (3, "3 измерения – слишком мало", "3 measurements, too few"),
+        (0, "0 измерений", "0 measurements"),
+        (1, "1 измерение", "1 measurement"),
+        (3, "3 измерения", "3 measurements"),
     ],
 )
 def test_too_few_measurements_replace_the_average(
@@ -135,7 +135,7 @@ def test_too_few_measurements_replace_the_average(
     ]:
         facts = texts(facts_of(question, count=count, coverage="1"))
         assert facts.keys() == {"period", "too_few"}
-        assert facts["too_few"].startswith(text)
+        assert facts["too_few"] == text
 
 
 @pytest.mark.parametrize(

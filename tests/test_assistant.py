@@ -335,7 +335,7 @@ async def test_model_gets_its_thinking_back_between_the_calls_of_a_question(
     dataset_id = await create_dataset(client, MEASUREMENTS)
     bodies = [
         ANALYZE_ALL_DATA,
-        ollama_body({"content": "There are {too_few} for {period}."}),
+        ollama_body({"content": "There are {too_few} for {period}, too few."}),
     ]
     sent: list[Request] = []
 
@@ -380,7 +380,9 @@ async def test_logs_of_an_answer_show_the_work_and_nothing_private(
         ollama_call("PRIVATE-TOOL"),
         ANALYZE_NOVEMBER,
         ollama_body({"content": "PRIVATE-ANSWER"}),
-        ollama_body({"content": "In November ({period}) there are {too_few}."}),
+        ollama_body(
+            {"content": "In November ({period}) there are {too_few}, too few."}
+        ),
     ]
     use_provider(ollama(lambda request: Response(200, json=bodies.pop(0))))
 

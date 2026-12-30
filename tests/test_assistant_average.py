@@ -198,7 +198,7 @@ async def test_too_few_measurements_give_no_average(
     ]
     dataset_id = await create_dataset(client, measured(*inside, *outside))
     question = "Средний сахар за сутки"
-    chosen = quoting(question, analyze("last_hours", n=24))
+    chosen = quoting(question, analyze("past_hours", n=24))
     provider = use_provider(ScriptedProvider(chosen, explain))
 
     response = await ask(client, dataset_id, question=question)
@@ -289,8 +289,8 @@ async def test_time_that_does_not_exist_in_the_time_zone_is_given_in_utc(
         ),
         ("Средний сахар за день", analyze("today"), True),
         # Counted back from now, so there is nothing left of them.
-        ("My average in the last 5 hours", analyze("last_hours", n=5), False),
-        ("Средний сахар за месяц", analyze("last_months", n=1), False),
+        ("My average in the last 5 hours", analyze("past_hours", n=5), False),
+        ("Средний сахар за месяц", analyze("past_months", n=1), False),
     ],
 )
 async def test_unfinished_period_ends_now_and_the_answer_says_so(
@@ -329,7 +329,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
             "2026-12-26T10:30:00+00:00",
             "Europe/Berlin",
             "last week",
-            "previous_week",
+            "last_week",
             "2026-12-14T00:00:00+01:00",
             "2026-12-21T00:00:00+01:00",
             "2026-12-20",
@@ -340,7 +340,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
             "2026-12-20T23:00:00+00:00",
             "Europe/Berlin",
             "last week",
-            "previous_week",
+            "last_week",
             "2026-12-14T00:00:00+01:00",
             "2026-12-21T00:00:00+01:00",
             "2026-12-20",
@@ -351,7 +351,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
             "2027-01-05T15:00:00+00:00",
             "America/New_York",
             "last week",
-            "previous_week",
+            "last_week",
             "2026-12-28T00:00:00-05:00",
             "2027-01-04T00:00:00-05:00",
             "2027-01-03",
@@ -362,7 +362,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
             "2026-03-31T10:00:00+00:00",
             "Europe/Berlin",
             "last week",
-            "previous_week",
+            "last_week",
             "2026-03-23T00:00:00+01:00",
             "2026-03-30T00:00:00+02:00",
             "2026-03-29",
@@ -372,7 +372,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
             "2026-12-26T10:30:00+00:00",
             "Europe/Berlin",
             "last year",
-            "previous_year",
+            "last_year",
             "2025-01-01T00:00:00+01:00",
             "2026-01-01T00:00:00+01:00",
             "2025-12-31",
@@ -423,10 +423,11 @@ async def test_answer_has_the_days_that_the_period_includes(
 @pytest.mark.parametrize(
     ("question", "chosen"),
     [
-        ("Средний сахар за 48 часов", analyze("last_days", n=2)),
-        ("Средний сахар за неделю", analyze("last_days", n=7)),
-        ("Средний сахар за неделю", analyze("last_weeks", n=1)),
-        ("My average for the last year", analyze("last_months", n=12)),
+        ("Средний сахар за 48 часов", analyze("past_days", n=2)),
+        ("Средний сахар за неделю", analyze("past_days", n=7)),
+        ("Средний сахар за неделю", analyze("past_weeks", n=1)),
+        ("My average for the last year", analyze("past_months", n=12)),
+        ("My average for the last year", analyze("past_years", n=1)),
         # The model says "a year" and not which one.
         ("Средний сахар за год", analyze("year")),
         ("Средний сахар за месяц", analyze("month")),
@@ -470,11 +471,11 @@ async def test_readings_with_the_same_bounds_agree(
 # What the real model chose at times, or could choose.
 MISREAD = [
     ("Какой средний сахар с начала месяца?", analyze("this_month"), analyze()),
-    ("Средний сахар за месяц", analyze("last_months", n=1), analyze("this_month")),
+    ("Средний сахар за месяц", analyze("past_months", n=1), analyze("this_month")),
     (
         "What was my average last week?",
-        analyze("previous_week"),
-        analyze("last_weeks", n=1),
+        analyze("last_week"),
+        analyze("past_weeks", n=1),
     ),
     ("My average in November", IN_NOVEMBER, analyze("month", month=11, year=2024)),
     # No period at all.
@@ -483,7 +484,7 @@ MISREAD = [
     ("My average in November", IN_NOVEMBER, analyze("november")),
     ("My average in November", IN_NOVEMBER, analyze("dates", start="5", end="12")),
     ("My average in November", IN_NOVEMBER, analyze("month", month=11, year=2099)),
-    ("Средний сахар за 10 дней", analyze("last_days", n=10), analyze("last_days")),
+    ("Средний сахар за 10 дней", analyze("past_days", n=10), analyze("past_days")),
     # From that day on, not that day.
     (
         "Средний сахар 5 ноября",
@@ -580,7 +581,6 @@ async def test_any_words_of_the_question_can_ask_for_the_average(
     ("question", "words"),
     [
         # What the real model answered with an average. It has nothing to show.
-        ("Как мой сахар?", ""),
         ("Как мой сахар?", "мой сахар"),
         ("How is my sugar?", "How is my sugar"),
         ("Какой у меня уровень глюкозы?", "Какой у меня уровень глюкозы"),
@@ -607,8 +607,8 @@ async def test_an_average_that_the_question_does_not_ask_for_is_declined(
 @pytest.mark.parametrize(
     ("question", "kind", "words"),
     [
-        ("Как мой сахар за неделю?", {"kind": "last_weeks", "n": 1}, "сахар за неделю"),
-        ("Glucose last week", {"kind": "previous_week"}, "Glucose last week"),
+        ("Как мой сахар за неделю?", {"kind": "past_weeks", "n": 1}, "сахар за неделю"),
+        ("Glucose last week", {"kind": "last_week"}, "Glucose last week"),
     ],
 )
 async def test_the_period_does_not_ask_for_the_average(
@@ -622,6 +622,30 @@ async def test_the_period_does_not_ask_for_the_average(
     use_provider(ScriptedProvider(quoted(words, **kind), explain))
 
     assert_no_values(await ask(client, dataset_id, question=question))
+
+
+@pytest.mark.anyio
+async def test_an_average_without_a_quote_can_be_requested_again(
+    client: AsyncClient, use_provider: UseProvider
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER))
+    provider = use_provider(ScriptedProvider(quoted(""), analyze(), explain))
+
+    response = await ask(client, dataset_id, question="My average")
+
+    assert len(response.json()["tool_calls"]) == 1
+    assert "metric_words is empty" in str(provider.calls[1][0][-1])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("words", ["", "average"])
+async def test_an_average_that_still_cannot_be_shown_is_declined(
+    client: AsyncClient, use_provider: UseProvider, words: str
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER))
+    use_provider(ScriptedProvider(quoted(""), quoted(words), explain))
+
+    assert_no_values(await ask(client, dataset_id, question="How is my sugar?"))
 
 
 def quoted(words: str, **period: Any) -> ToolRequests:
@@ -887,7 +911,7 @@ async def test_parameters_name_every_kind_of_period(
     kinds: Sequence[str] = parameters["period"]["properties"]["kind"]["enum"]
     assert set(kinds) == {
         *("all_data", "today", "yesterday", "night", "month", "year", "dates"),
-        *("last_hours", "last_days", "last_weeks", "last_months"),
-        *("this_week", "previous_week", "this_month", "previous_month"),
-        *("this_year", "previous_year"),
+        *("past_hours", "past_days", "past_weeks", "past_months", "past_years"),
+        *("this_week", "last_week", "this_month", "last_month"),
+        *("this_year", "last_year"),
     }

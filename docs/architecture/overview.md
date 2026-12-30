@@ -202,8 +202,8 @@ Each database read is its own short transaction, so no connection is held while 
 | `decline` | `reason`: `other_calculation`, `several_questions`, `part_of_the_time`, `unclear_period`, `medical` or `off_topic` |
 
 - A `decline` is final, also next to an analysis or with an unknown reason. Any metric but `average` is declined as `other_calculation`. The same analysis requested twice counts as one.
-- `metric_words` have to stand in the question and to be more than words for glucose or time. Otherwise the question is declined: for "How is my sugar?" there is nothing to quote. The backend does not check what the words mean. The answer always says that its value is the average, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many questions about other values.
-- A month or a year without its number, as the model chooses it for «за год», is one counted back from now. Like every period it has to agree with the reading of the backend.
+- `metric_words` have to stand in the question and to be more than words for glucose or time. Otherwise the question is declined: for "How is my sugar?" there is nothing to quote. If they are empty, the model can request the analysis once more. The backend does not check what the words mean. The answer always says that its value is the average, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many questions about other values.
+- `past_years` is only for the model and becomes `past_months`. A month or a year without its number, as the model chooses it for «за год», is one counted back from now as well. Like every period it has to agree with the reading of the backend.
 - The backend words every refusal, in Russian if the question has Cyrillic letters and otherwise in English. It says what is available and gives an example.
 
 `tool_calls` show the analysis that ran, for example:
@@ -258,13 +258,13 @@ The model reads the period independently, from the description of the kinds in i
 | Period | Bounds |
 |---|---|
 | `{"kind": "all_data"}` | From the first measurement to 15 minutes after the last, but not beyond now. The 15 minutes are the time a measurement is valid for |
-| `{"kind": "last_hours", "n": 12}`, `last_days`, `last_weeks` | Exactly `n` hours, `n` × 24 hours or `n` × 7 × 24 hours back from now, whatever the clock changes |
-| `{"kind": "last_months", "n": 3}` | From the same day and time `n` months ago in the time zone of the request until now. If that month is too short, from its last day |
+| `{"kind": "past_hours", "n": 12}`, `past_days`, `past_weeks` | Exactly `n` hours, `n` × 24 hours or `n` × 7 × 24 hours back from now, whatever the clock changes |
+| `{"kind": "past_months", "n": 3}` | From the same day and time `n` months ago in the time zone of the request until now. If that month is too short, from its last day |
 | `{"kind": "today"}`, `yesterday` | The calendar day |
 | `{"kind": "night"}`, or with `"day": "11-05"` and `year` | From 00:00 to 06:00 of today or of that day |
-| `{"kind": "this_week"}`, `previous_week` | From Monday 00:00 to the next Monday 00:00 |
-| `{"kind": "this_month"}`, `previous_month` | The calendar month |
-| `{"kind": "this_year"}`, `previous_year` | The calendar year |
+| `{"kind": "this_week"}`, `last_week` | From Monday 00:00 to the next Monday 00:00 |
+| `{"kind": "this_month"}`, `last_month` | The calendar month |
+| `{"kind": "this_year"}`, `last_year` | The calendar year |
 | `{"kind": "month", "month": 11, "year": 2026}` | That month. `year` is optional |
 | `{"kind": "year", "year": 2025}` | That year |
 | `{"kind": "dates", "start": "11-05", "end": "11-12", "year": 2026}` | From the first day to the last one, which is included. Days are `MM-DD`. `year` is optional and is the year of the start |
@@ -275,7 +275,7 @@ The model reads the period independently, from the description of the kinds in i
 
 #### Calendar Rules
 
-All periods except `all_data` and those counted back from now (`last_hours`, `last_days`, `last_weeks`, `last_months`) follow the calendar:
+All periods except `all_data` and those counted back from now (`past_hours`, `past_days`, `past_weeks`, `past_months`) follow the calendar:
 
 - Bounds are local times in the time zone of the request, converted to UTC. A day in which clocks change therefore has 23 or 25 hours, and such a night 5 or 7. If clocks skip midnight, the day begins when they are changed.
 - A period that has not finished is cut at now.
@@ -298,7 +298,7 @@ An answer has to use every fact it was given:
 | `period` | The dates with the year, and that the period has not finished if so. Also the name of the period if it has a number, as in "the last 7 days" | Always, unless an empty Dataset leaves no dates |
 | `average` | The average with its unit | With at least 4 measurements |
 | `coverage` | The share of the period that the data covers | Next to an average, if **Coverage** is low |
-| `too_few` | The number of measurements, and that they are too few | Instead of the average |
+| `too_few` | The number of measurements. The answer has to say that they are too few | Instead of the average |
 
 The meaning of `period` also tells the model how to write its name, such as `last week ({period})`. The inserted text is in the language of the question.
 
@@ -326,6 +326,7 @@ The backend checks the text before it returns it (`app/services/assistant/explan
   - A unit that repeats the one of the value directly before it is left out, as in "`{coverage}`%".
   - If the model names the period of the question but leaves out its reference, the reference is added: "In November" becomes "In November (`{period}`)". The model often repeats the words of the question, such as "in the last 48 hours", and did so again after a correction. The name is compared with the period, including its numbers.
   - A name with a number gives way to the reference, which has the name already: "In the last 7 days (`{period}`)" becomes "In `{period}`". A preposition that is then doubled is left out.
+  - The name of a kind, such as `past_months`, gives way to the reference too. After `{too_few}`, which is "2 measurements", another "measurements" is left out.
   - "In last week" becomes "Last week". About a period counted back from now, "for last week" becomes "for the last week", which is its name.
 - References, digits, the inserted values and the list of plain words are exact. The other rules depend on known words, and a harmless wording can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose.
 

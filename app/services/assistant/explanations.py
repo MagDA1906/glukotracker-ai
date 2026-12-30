@@ -23,10 +23,10 @@ from app.services.assistant.period_names import is_same, match_named_period
 from app.services.assistant.periods import (
     CurrentOrPrevious,
     Dates,
-    LastDays,
-    LastHours,
-    LastMonths,
-    LastWeeks,
+    PastDays,
+    PastHours,
+    PastMonths,
+    PastWeeks,
     Period,
 )
 from app.services.assistant.text import CYRILLIC, blank, fold
@@ -58,6 +58,7 @@ from app.services.assistant.wordings import (
     REFERENCE,
     RUSSIAN_UNITS,
     SENTENCE,
+    TOO_FEW,
     TOO_FEW_REASON,
     TOO_FEW_WORD,
     UNIT_AFTER_VALUE,
@@ -432,6 +433,8 @@ class _Check:
                 "State the facts only: no reason, guess, judgement, diagnosis or"
                 " advice",
             )
+        if FactKind.TOO_FEW in self.facts and not TOO_FEW.search(self.own_words):
+            self._add(Rule.CLAIMS, "Say that this is not enough to calculate it")
         for start, end in self.sentences:
             sentence = self.own_words[start:end]
             uses = [use for use in self.uses if start <= use.start < end]
@@ -574,15 +577,15 @@ def _unit_of_period(period: Period) -> str:
     match period:
         case Dates(start=start, end=end) if start == end:
             return "day"
-        case LastDays(n=7):
+        case PastDays(n=7):
             return "week"
-        case LastDays(n=1) | LastHours(n=24):
+        case PastDays(n=1) | PastHours(n=24):
             return "day"
-        case LastMonths(n=12):
+        case PastMonths(n=12):
             return "year"
-        case LastWeeks(n=1) | LastMonths(n=1):
-            return period.kind.removeprefix("last_").removesuffix("s")
-        case LastHours() | LastDays() | LastWeeks() | LastMonths():
+        case PastWeeks(n=1) | PastMonths(n=1):
+            return period.kind.removeprefix("past_").removesuffix("s")
+        case PastHours() | PastDays() | PastWeeks() | PastMonths():
             return "period"
         case CurrentOrPrevious(kind="today" | "yesterday"):
             return "day"

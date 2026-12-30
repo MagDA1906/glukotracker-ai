@@ -13,12 +13,12 @@ from typing import Any
 from app.services.assistant.periods import (
     AllData,
     CurrentOrPrevious,
-    LastDays,
-    LastHours,
-    LastMonths,
-    LastWeeks,
     Month,
     Night,
+    PastDays,
+    PastHours,
+    PastMonths,
+    PastWeeks,
     Period,
 )
 from app.services.assistant.vocabulary import (
@@ -56,21 +56,21 @@ _NAMES = {
     "today": ("сегодня", "today"),
     "yesterday": ("вчера", "yesterday"),
     "this_week": ("на этой неделе", "this week"),
-    "previous_week": ("на прошлой неделе", "last week"),
+    "last_week": ("на прошлой неделе", "last week"),
     "this_month": ("в этом месяце", "this month"),
-    "previous_month": ("в прошлом месяце", "last month"),
+    "last_month": ("в прошлом месяце", "last month"),
     "this_year": ("в этом году", "this year"),
-    "previous_year": ("в прошлом году", "last year"),
+    "last_year": ("в прошлом году", "last year"),
     "night": ("прошлой ночью", "last night"),
 }
 # One, two to four, and more.
 _RUSSIAN_UNITS = {
-    "last_hours": ("час", "часа", "часов"),
-    "last_days": ("день", "дня", "дней"),
-    "last_weeks": ("неделю", "недели", "недель"),
-    "last_months": ("месяц", "месяца", "месяцев"),
+    "past_hours": ("час", "часа", "часов"),
+    "past_days": ("день", "дня", "дней"),
+    "past_weeks": ("неделю", "недели", "недель"),
+    "past_months": ("месяц", "месяца", "месяцев"),
 }
-_CountedBack = LastHours | LastDays | LastWeeks | LastMonths
+_CountedBack = PastHours | PastDays | PastWeeks | PastMonths
 
 
 def build_facts(
@@ -105,9 +105,10 @@ def _build(
     if "insufficient_data" in result:
         yield Fact(
             FactKind.TOO_FEW,
-            "the number of measurements in the period, and that they are too few to"
-            " calculate the average. There is no other value",
-            wording.too_few(result["measurement_count"]),
+            "the number of measurements in the period, with the word measurements."
+            " They are too few to calculate the average, and the answer has to say so."
+            " There is no other value",
+            wording.count(result["measurement_count"]),
         )
         return
 
@@ -181,12 +182,11 @@ class _Wording:
     def glucose(self, value: float) -> str:
         return f"{self.number(value)} {self.choose('ммоль/л', 'mmol/L')}"
 
-    def too_few(self, count: int) -> str:
+    def count(self, count: int) -> str:
         if self.russian:
             forms = ("измерение", "измерения", "измерений")
-            return f"{count} {_plural(count, forms)} – слишком мало для расчёта"
-        noun = "measurement" if count == 1 else "measurements"
-        return f"{count} {noun}, too few to calculate anything"
+            return f"{count} {_plural(count, forms)}"
+        return f"{count} {'measurement' if count == 1 else 'measurements'}"
 
     def period(
         self, period: Period, result: Mapping[str, Any], *, unfinished: bool
@@ -215,7 +215,7 @@ class _Wording:
     def _counted_back(self, period: _CountedBack) -> str:
         n = period.n
         if not self.russian:
-            unit = period.kind.removeprefix("last_")
+            unit = period.kind.removeprefix("past_")
             return f"the last {unit[:-1] if n == 1 else f'{n} {unit}'}"
 
         forms = _RUSSIAN_UNITS[period.kind]

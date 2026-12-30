@@ -4,11 +4,11 @@ from pydantic import TypeAdapter, ValidationError
 
 from app.services.assistant.periods import (
     AllData,
-    LastDays,
-    LastHours,
-    LastWeeks,
     Month,
     Night,
+    PastDays,
+    PastHours,
+    PastWeeks,
     Period,
 )
 from app.services.assistant.vocabulary import PERIODS, PhraseError
@@ -40,7 +40,7 @@ def match_asked_period(text: str, position: int) -> tuple[Period | None, int] | 
 def match_named_period(text: str, position: int) -> tuple[Period | None, int] | None:
     """Also find the wordings that only an answer has."""
     if match := RUSSIAN_CALENDAR.match(text, position):
-        which = "this" if match["which"].lower() in ("эт", "текущ") else "previous"
+        which = "this" if match["which"].lower() in ("эт", "текущ") else "last"
         name = f"{which}_{UNIT_NAMES[match['unit'].lower()]}"
         return _PERIOD_ADAPTER.validate_python({"kind": name}), match.end()
 
@@ -72,11 +72,11 @@ def is_same(named: Period, asked: Period) -> bool:
 def _hours_of(period: Period) -> int | None:
     """The last week and the last 7 days are the same."""
     match period:
-        case LastHours(n=n):
+        case PastHours(n=n):
             return n
-        case LastDays(n=n):
+        case PastDays(n=n):
             return n * 24
-        case LastWeeks(n=n):
+        case PastWeeks(n=n):
             return n * 7 * 24
         case _:
             return None

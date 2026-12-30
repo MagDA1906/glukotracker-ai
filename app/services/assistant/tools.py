@@ -40,27 +40,29 @@ class DeclineReason(StrEnum):
 # question is declined.
 NOT_NAMED = "not_named"
 
+# The names were chosen in trials with the real model: it tells "last week" from "the
+# last week" by them more than by their meanings, and wrote last_year without having it.
 _KINDS = {
     "all_data": "the question has no word about time. This is a clear period",
-    "last_hours": "the last n hours. «за сутки» is n 24",
-    "last_days": "the last n days, «за 10 дней»",
-    "last_weeks": "the last n weeks back from now. «за неделю», «за последнюю неделю»,"
-    " the last week and the past week are n 1. Not for «прошлая» or last week without"
-    " the",
-    "last_months": "the last n months back from now. «за месяц», the last month and the"
-    " past month are n 1, «за полгода» is n 6, «за год», «за последний год» and the"
-    " last year are n 12",
+    "past_hours": "the last n hours. «за сутки» is n 24",
+    "past_days": "the last n days, «за 10 дней»",
+    "past_weeks": "the last n weeks back from now. n 1: «за неделю», «за последнюю"
+    " неделю», the last week, the past week",
+    "past_months": "the last n months back from now. n 1: «за месяц», the last month,"
+    " the past month; n 6: «за полгода»",
+    "past_years": "the last n years back from now. n 1: «за год», «за последний год»,"
+    " the last year, the past year",
     "today": "today, «сегодня», «за день»",
     "yesterday": "yesterday, «вчера»",
     "night": "one night: «ночью», «за ночь», «прошлой ночью», last night. With end if"
     " it has a date: the day on which the night ends. «в ночь с 5 на 6 ноября» is night"
     " with end 11-06, never dates; «ночью 5 ноября» is night with end 11-05",
-    "previous_week": "the calendar week before this one: last week, «на прошлой"
-    " неделе», «за прошлую неделю»",
-    "previous_month": "the calendar month before this one: «в прошлом месяце», last"
-    " month without the",
-    "previous_year": "the calendar year before this one: «в прошлом году», last year"
-    " without the",
+    "last_week": "the calendar week before this one: «на прошлой неделе», «за прошлую"
+    " неделю», last week. Not the last week",
+    "last_month": "the calendar month before this one: «в прошлом месяце», last month."
+    " Not the last month",
+    "last_year": "the calendar year before this one: «в прошлом году», last year. Not"
+    " the last year",
     "this_week": "this week, «на этой неделе», «с начала недели»",
     "this_month": "this month, «в этом месяце», «с начала месяца», since the start of"
     " the month",
@@ -75,13 +77,13 @@ _PERIOD_PARAMETERS: dict[str, Any] = {
     "description": (
         "The period exactly as the question names it. «за» with a unit alone («за"
         " неделю», «за месяц», «за год»), and the last or the past with the, are"
-        " counted back from now: last_weeks or last_months. They are never a calendar"
-        " week, month or year. kind is one of these. "
+        " counted back from now: past_weeks, past_months or past_years. They are never"
+        " a calendar week, month or year. kind is one of these. "
         + " ".join(f"{kind}: {meaning}." for kind, meaning in _KINDS.items())
     ),
     "properties": {
         "kind": {"type": "string", "enum": list(_KINDS)},
-        "n": {"type": "integer", "description": "How many, only for last_*."},
+        "n": {"type": "integer", "description": "How many, only for past_*."},
         "month": {"type": "integer", "description": "1 to 12, only for month."},
         "year": {
             "type": "integer",
@@ -196,6 +198,10 @@ class RequestError(ValueError):
     """Explains to the model what is wrong with its requests."""
 
 
+class NotShownError(RequestError):
+    """It quotes no words that ask for the average. There may be none."""
+
+
 # What a question about glucose has without asking for any value of it.
 _NAMES_NO_VALUE = re.compile(
     r"(?<!\w)(?:glucose|sugars?|blood|levels?|numbers?|data|how|what|which|s|is|was|are"
@@ -252,6 +258,11 @@ def read_choice(
         raise RequestError(
             "Invalid arguments. analyze_period needs metric and period."
         ) from None
+    if arguments.metric == Metric.AVERAGE and not arguments.metric_words.strip():
+        raise NotShownError(
+            "metric_words is empty. If the question has words that ask for the average,"
+            " call analyze_period again and copy them. Otherwise call decline."
+        )
     if arguments.metric != Metric.AVERAGE or not _asks_for_a_value(
         arguments.metric_words, question
     ):
@@ -309,11 +320,13 @@ def _choose_arguments(period: _PeriodArguments) -> dict[str, Any]:
         # "A month" and "a year" without saying which: «за год». The bounds still have
         # to be those that the backend read.
         case "month" if period.month is None:
-            return {"kind": "last_months", "n": 1}
+            return {"kind": "past_months", "n": 1}
         case "year" if period.year is None:
-            return {"kind": "last_months", "n": 12}
-        case "last_hours" | "last_days" | "last_weeks" | "last_months":
+            return {"kind": "past_months", "n": 12}
+        case "past_hours" | "past_days" | "past_weeks" | "past_months":
             return {"n": period.n}
+        case "past_years":
+            return {"kind": "past_months", "n": 12 * (period.n or 0)}
         case "month":
             return {"month": period.month, "year": period.year}
         case "year":
