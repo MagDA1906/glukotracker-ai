@@ -136,12 +136,13 @@ async def test_tool_calls_show_what_ran_and_not_what_the_model_claims(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     claim = TextAnswer("{data_range}: I ran the tools for data and statistics.")
-    use_provider(ScriptedProvider(DATA_RANGE, claim))
+    use_provider(ScriptedProvider(DATA_RANGE, claim, explain))
 
     response = await ask(client, dataset_id)
 
+    # The claim is not returned either.
     assert response.status_code == 200
-    assert "statistics" in response.json()["answer"]
+    assert "statistics" not in response.json()["answer"]
     [tool_call] = response.json()["tool_calls"]
     assert tool_call["name"] == "get_dataset_data_range"
 

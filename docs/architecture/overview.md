@@ -387,6 +387,7 @@ The backend checks the text before it returns it (`app/services/assistant/explan
 | `language` | Letters of another script, or common words of other languages with Latin letters |
 
 - A value is called by the last such word before it in its sentence, by one directly after it, or by the word for the value before, as in "that is". Each word names one value only, and each such word has to have its value. Only what cannot be calculated from too few measurements can be named without one.
+- What stands without a value, or after the last one in its part of the sentence, can only consist of a few known words. So an addition such as "the average was `{p1_mean}`, a sign of tiredness" is rejected whatever its words are. Between two values this is not checked.
 - Periods in words are found with the vocabulary that reads questions, and with Russian months and weeks in any case. Other known words for a time are rejected.
 - If a rule is broken, the model gets its answer back with what is wrong and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
 - If the second answer breaks a rule too, or no call is left, the question ends with `502`. Nothing of the rejected answer is returned.

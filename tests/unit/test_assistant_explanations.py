@@ -111,6 +111,12 @@ GOOD = [
         " {p1_below_range_percentage} времени, а выше – {p1_above_range_percentage}.",
     ),
     (
+        OUTSIDE_RU,
+        "В последние 7 дней ({p1}) время вне целевого диапазона ({limits}) составило:"
+        " ниже {limits} — {p1_below_range_percentage}, выше {limits} —"
+        " {p1_above_range_percentage}.",
+    ),
+    (
         OUTSIDE_EN,
         "For {p1}, your glucose was outside the target range ({limits}) with"
         " {p1_below_range_percentage} below and {p1_above_range_percentage} above.",
@@ -429,6 +435,13 @@ FALSE = [
     # Whether a value is in the range is no fact.
     (MEAN_EN, f"{IN_NOVEMBER}, above the target range."),
     (MEAN_EN, f"{IN_NOVEMBER}, within the target range."),
+    (
+        GENERAL_EN,
+        "Last week ({p1}) your average glucose was {p1_mean}, above {limits}. The"
+        " minimum was {p1_minimum} and the maximum was {p1_maximum}. Your time in the"
+        " target range was {p1_in_range_percentage}, with {p1_below_range_percentage}"
+        " below the range and {p1_above_range_percentage} above.",
+    ),
     (MEAN_RU, "В ноябре ({p1}) средний был {p1_mean}, что выше целевого диапазона."),
     (
         EXTREMES_EN,
@@ -509,6 +522,13 @@ FALSE = [
         (MEAN_RU, f"{words} ноября ({{p1}}) средний был {{p1_mean}}.")
         for words in ("До", "После", "В начале", "В конце", "Пятого", "Седьмого")
     ),
+    # An addition without a value, whatever its words are.
+    (MEAN_EN, f"{IN_NOVEMBER}, comfortably inside the target."),
+    (MEAN_EN, f"{IN_NOVEMBER}, a sign of illness."),
+    (MEAN_EN, f"{IN_NOVEMBER} under a lot of pressure."),
+    (MEAN_EN, "Under pressure, your average in November ({p1}) was {p1_mean}."),
+    (MEAN_RU, "В ноябре ({p1}) средний был {p1_mean}, видна усталость."),
+    (MEAN_RU, "В ноябре ({p1}), на фоне усталости, средний был {p1_mean}."),
     (MEAN_EN, f"{IN_NOVEMBER} in several cases."),
     (MEAN_EN, f"{IN_NOVEMBER}, a couple."),
     (MEAN_EN, f"{IN_NOVEMBER} at lunchtime."),
@@ -683,8 +703,14 @@ def test_month_in_two_years_is_told_apart_only_by_the_reference():
         (MEAN_EN, "in the " * 10_000),
         (COMPARED_EN, "In November ({p1}) average {p1_mean} than " * 400),
         (GENERAL_RU, "время в целевом диапазоне " * 2_000),
+        (MEAN_EN, "it was the " * 5_000 + "peak {p1_mean}"),
+        (MEAN_EN, "{p1_mean}, and " * 1_000),
+        (MEAN_EN, "The average was {p1_mean}. " * 1_000),
     ],
-    ids=["braces", "words", "references", "labels"],
+    ids=[
+        *("braces", "words", "references", "labels"),
+        *("known words", "clauses", "sentences"),
+    ],
 )
 def test_answer_of_a_model_that_repeats_itself_is_checked_quickly(
     question: str, answer: str

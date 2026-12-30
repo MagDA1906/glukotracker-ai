@@ -14,10 +14,19 @@ type ValueName = Statistic | RangePart | FactKind
 
 REFERENCE = re.compile(r"\{([a-z0-9_]+)\}")
 SENTENCE = re.compile(r"[^.!?;\n]+")
+CLAUSE = re.compile(r"[^,–—]+")
 
 
 def _words(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.IGNORECASE)
+
+
+def _only(words: str) -> re.Pattern[str]:
+    """Match a text of these words alone.
+
+    No repetition inside another one: that would take exponential time.
+    """
+    return re.compile(rf"(?:[\s,:()–—-]|(?<!\w)(?:{words})(?!\w))*", re.IGNORECASE)
 
 
 # --- What a value is called ---
@@ -28,7 +37,10 @@ _OF_RANGE = (
     r"(?: (?:the|your|my|a|target|glucose|limits?|of|целев\w+|ваш\w+|мо\w+|эт\w+"
     r"|сво\w+|заданн\w+|предел\w+|границ\w+))*"
 )
-_RANGE = rf"{_OF_RANGE} (?:range|limits?|диапазон\w*|предел\w*|границ\w*|{LIMITS_MARK})"
+_RANGE = (
+    rf"{_OF_RANGE} (?:range|limits?|target|диапазон\w*|предел\w*|границ\w*"
+    rf"|{LIMITS_MARK})"
+)
 _LABELS: dict[ValueName, str] = {
     Statistic.MEAN: r"average|mean|средн\w+",
     Statistic.MINIMUM: (
@@ -79,17 +91,26 @@ AFTER_VALUE = re.compile(
 OUTSIDE = _words(r"outside|out of|вне|за пределами")
 # Between two values of the same kind, the second one needs no name. Any other word
 # could be a wrong one: "last week the peak was {p2_mean}".
-CONTINUES = re.compile(
-    r"(?:[\s,:()–—-]|(?:a|an|the|this|that|these|it|its|they|which|when|where|then"
+_CONTINUING = (
+    r"a|an|the|this|that|these|it|its|they|which|when|where|then"
     r"|there|is|are|was|were|has|had|have|you|your|i|in|for|at|with|and|while|but"
     r"|only|value|figure|number|share|percentage|time|level|glucose|result|than|as"
     r"|compared|to|total|of|recorded|taken|made|data|recordings?"
     r"|эт(?:о|от|а|и)|то|та|тот|он[оаи]?|котор\w+|когда|где|тогда|там|был[аои]?"
-    r"|состав\w+|равн\w+|у|вас|вы|ваш\w*|мы|и|а|но|же|при этом|в|за|на|с|со|чем"
-    r"|сколько|по сравнению|только|показател\w+|значени\w+|дол[яюие]|процент\w*"
+    r"|состав\w+|равн\w+|у|вас|вы|ваш\w*|мы|и|а|но|же|при|этом|в|за|на|с|со|чем"
+    r"|сколько|по|сравнению|только|показател\w+|значени\w+|дол[яюие]|процент\w*"
     r"|врем\w+|уров\w+|глюкоз\w+|сахар\w*|всего|есть|имеется|сделан\w*"
-    r"|записан\w*|данны[ехм]\w*)(?!\w))*",
-    re.IGNORECASE,
+    r"|записан\w*|данны[ехм]\w*"
+)
+CONTINUES = _only(_CONTINUING)
+# What can stand after a value or without one, besides names. Everything else there is
+# an addition of the model: "the average was {p1_mean}, a sign of".
+ADDS_NOTHING = _only(
+    rf"{_CONTINUING}|period|week|month|year|day|covered|covers?|by|so|also|shows?"
+    r"|calculat\w+|respectively|overall|summary|comparison|target|range|limits?"
+    r"|период\w*|недел\w+|месяц\w*|год\w*|дн\w+|также|чтобы|что|для|расчет\w*"
+    r"|рассчит\w+|соответственно|итог\w*|сравнен\w+|целев\w+|диапазон\w*"
+    r"|предел\w*|границ\w*|показыва\w+|уже|из|об|о"
 )
 # After these, a period that was only compared with is the one that is spoken of.
 TURNS_TO = re.compile(
@@ -98,7 +119,7 @@ TURNS_TO = re.compile(
     re.IGNORECASE,
 )
 CALLED_LIMITS = re.compile(
-    r"(?:range|limits?|bounds?|between|within|диапазон\w*|предел\w*|границ\w*|между)"
+    r"(?:range|limits?|bounds?|between|within|above|below|выше|ниже|диапазон\w*|предел\w*|границ\w*|между)"
     r"(?:\W+(?:of|is|are|was|were|at|set|to|with|the|target|range|glucose|limits?|от"
     r"|это|был|были|составля\w+|имеет|с|его|целев\w+|диапазон\w*|предел\w*"
     r"|границ\w*))*\W*$",
