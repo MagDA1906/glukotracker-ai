@@ -95,6 +95,23 @@ The Docker Compose tests are skipped if the Docker CLI is not installed.
 
 GitHub Actions runs these checks on every Pull Request and on every push to `main`. It also applies the migrations to an empty test database and runs `alembic check`, which fails if a model changed without a migration.
 
+## Benchmark of the assistant
+
+The tests use a scripted model. The benchmark asks the real one, on synthetic data, and judges what a User would get. It is run by hand: CI has no model. It needs Ollama, the model, and PostgreSQL with the migrated test database. The development database is never used, and nothing is kept in the test database. Do not run the tests at the same time.
+
+```bash
+python -m benchmark run --model qwen3.5:9b                      # all questions, 3 times each
+python -m benchmark run --only average-01 period --repeats 1    # by id or its beginning
+python -m benchmark report benchmark/results/FILE.jsonl         # score again, without the model
+```
+
+- **Results** are in `benchmark/results/`, which Git ignores: one JSON line per run with everything the model said, and a report next to it. With `--output` and an existing file, an interrupted run goes on.
+- **Explanations** are read by a person. `FILE.verdicts.json` has the answers of the first repeat and a checklist. Set `right` to `true` or `false`, then build the report again.
+- **Questions** are in [`benchmark/questions.toml`](benchmark/questions.toml), each with its expected result. A new one needs no code, unless it is about a metric that the scoring does not know yet. Scenarios that are not done yet are expected to be refused.
+- **Expected values** are calculated in `benchmark/data.py`, without the code of the application.
+
+No run may have a wrong metric, period or value.
+
 ## Existing database volumes
 
 PostgreSQL applies `DB_PASSWORD` and the scripts in `docker/initdb/` only when it initialises an empty volume. With an existing volume:
