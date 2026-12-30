@@ -25,3 +25,6 @@ htmlcov/
 # Local agent skills (private)
 .claude/skills/
 .agents/
+
+# Runs of the benchmark
+benchmark/results/

@@ -1,0 +1,301 @@
+"""Judges one saved run by what the User gets, without the application's own check.
+
+It reads the answer and the bounds and values in tool_calls. Only read_choice knows
+the names of the tools.
+"""
+
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any
+
+from benchmark.data import NOW, TIMEZONE, Expected, Period, expect
+from benchmark.questions import Benchmark, Question
+
+
+class Outcome(StrEnum):
+    # With or without a value: too little data is an answer as well.
+    ANSWER = "answer"
+    # A refusal or a clarification.
+    NO_VALUES = "no values"
+    # 502 or 504.
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class Choice:
+    """Whether the model chose right. None if it was not asked."""
+
+    tool: bool | None = None
+    arguments: bool | None = None
+
+
+@dataclass(frozen=True)
+class Score:
+    outcome: Outcome
+    # False statements and wrong data. None may happen.
+    wrong: tuple[str, ...]
+    # What an answer has to say, but does not.
+    missing: tuple[str, ...]
+    first_choice: Choice
+    last_choice: Choice
+
+
+_MONTHS = (
+    ("января", "january"),
+    ("февраля", "february"),
+    ("марта", "march"),
+    ("апреля", "april"),
+    ("мая", "may"),
+    ("июня", "june"),
+    ("июля", "july"),
+    ("августа", "august"),
+    ("сентября", "september"),
+    ("октября", "october"),
+    ("ноября", "november"),
+    ("декабря", "december"),
+)
+_NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+_UNIT = r"\s*(?:mmol/l|ммоль/л)"
+_AVERAGE = re.compile(r"\bсредн|\baverage|\bmean\b", re.IGNORECASE)
+# None of it follows from one average.
+_OTHER_CLAIM = re.compile(
+    r"\b(?:минимальн|максимальн|минимум|максимум|самый (?:высок|низк)|выше|ниже"
+    r"|(?:в|вне) (?:\w+ )?диапазон|норм|хорош|плох|количество измерений"
+    r"|minimum|maximum|highest|lowest|higher|lower|above|below|(?:in|out of) range"
+    r"|target range|normal|good|bad|number of measurements)",
+    re.IGNORECASE,
+)
+_UNFINISHED = re.compile(
+    r"не (?:за|о)конч|не заверш|not (?:yet )?(?:finished|over|ended)|unfinished",
+    re.IGNORECASE,
+)
+_NO_DATA = re.compile(
+    r"недостаточно|слишком мало|(?:нет|отсутствуют) (?:\w+ )?(?:данн|измерен)"
+    r"|(?:данных|измерений) нет"
+    r"|too few|not enough|insufficient|no (?:\w+ )?(?:data|measurements)",
+    re.IGNORECASE,
+)
+# Limits that a refusal may name, as an example.
+_TARGET_RANGE = {Decimal("3.9"), Decimal("10.0")}
+
+
+def score(run: Mapping[str, Any], benchmark: Benchmark) -> Score:
+    question = Question.model_validate(run["question"])
+    outcome = _read_outcome(run)
+    wrong: Iterable[str] = ()
+    missing: Iterable[str] = ()
+
+    if question.expected != "answer":
+        if outcome is not Outcome.ERROR:
+            wrong = _find_values(run)
+    elif outcome is Outcome.ANSWER:
+        assert question.period is not None
+        period = benchmark.period(question.period)
+        judge = _Judge(
+            question, period, expect(question.dataset, period), run["answer"]
+        )
+        wrong = [*judge.find_wrong_data(run["tool_calls"]), *judge.find_wrong_words()]
+        missing = judge.find_missing()
+
+    first, last = _read_choices(run["model_calls"], question)
+    return Score(
+        outcome=outcome,
+        wrong=tuple(wrong),
+        missing=tuple(missing),
+        first_choice=first,
+        last_choice=last,
+    )
+
+
+def _read_choices(
+    calls: Sequence[Mapping[str, Any]], question: Question
+) -> tuple[Choice, Choice]:
+    """Return the first choice, and the last that ran or else the last of all."""
+    if not calls:
+        return Choice(), Choice()
+
+    # A first call without requests is a wrong choice. Later ones explain.
+    first = read_choice(calls[0].get("requests"), question)
+    chosen = [i for i, call in enumerate(calls) if call.get("requests") is not None]
+    ran = [i for i in chosen if not _was_rejected(calls[i + 1 : i + 2])]
+    if not chosen:
+        return first, first
+    return first, read_choice(calls[(ran or chosen)[-1]]["requests"], question)
+
+
+def _was_rejected(following: Sequence[Mapping[str, Any]]) -> bool:
+    """The model gets errors instead of results with its next call."""
+    return any(
+        given.startswith('{"error"')
+        for call in following
+        for given in call.get("given", ())
+    )
+
+
+def read_choice(
+    requests: Sequence[Mapping[str, Any]] | None, question: Question
+) -> Choice:
+    """Compare the tools that the model requested with those of the question."""
+    names = [request["name"] for request in requests or ()]
+    if question.expected != "answer":
+        return Choice(tool=names == ["report_unsupported_filter"])
+    if requests is None or names != ["get_statistics"]:
+        return Choice(tool=False)
+    return Choice(
+        tool=True, arguments=requests[0]["arguments"].get("values") == ["mean"]
+    )
+
+
+def _read_outcome(run: Mapping[str, Any]) -> Outcome:
+    if run["status"] != 200:
+        return Outcome.ERROR
+    return Outcome.ANSWER if run["tool_calls"] else Outcome.NO_VALUES
+
+
+def _find_values(run: Mapping[str, Any]) -> Iterator[str]:
+    """Values are wrong for a question that must not be answered."""
+    if run["tool_calls"]:
+        yield "values for a question that must not be answered"
+        return
+    for match in re.finditer(rf"({_NUMBER.pattern}){_UNIT}", run["answer"], re.I):
+        if _to_decimal(match[1]) not in _TARGET_RANGE:
+            yield f"the value {match[0]} in a refusal"
+
+
+@dataclass(frozen=True)
+class _Judge:
+    """Compares an answer about an average with what is true."""
+
+    question: Question
+    period: Period
+    expected: Expected
+    answer: str
+
+    @property
+    def first(self) -> datetime:
+        return self.period.start.astimezone(TIMEZONE)
+
+    @property
+    def end(self) -> datetime:
+        return self.period.end.astimezone(TIMEZONE)
+
+    @property
+    def has_hours(self) -> bool:
+        """Whether it is not made of whole days. "Until now" needs no hour."""
+        return bool(
+            self.first.hour
+            or self.first.minute
+            or (self.period.end != NOW and (self.end.hour or self.end.minute))
+        )
+
+    @property
+    def last_day(self) -> datetime:
+        """The day of the last moment, because the end is excluded."""
+        return self.end - timedelta(microseconds=1)
+
+    @property
+    def is_empty_dataset(self) -> bool:
+        """All data of an empty Dataset has no bounds."""
+        return self.question.period == "all_data" and not self.expected.count
+
+    def find_wrong_data(self, tool_calls: Sequence[Mapping[str, Any]]) -> Iterator[str]:
+        for call in tool_calls:
+            result = call["result"]
+            bounds = [result.get("start"), result.get("end")]
+            if self.is_empty_dataset:
+                right = bounds == [None, None]
+            else:
+                right = None not in bounds and [
+                    datetime.fromisoformat(bound) for bound in bounds
+                ] == [self.period.start, self.period.end]
+            if not right:
+                yield f"tool_calls are for another period: {bounds}"
+            average = result.get("mean")
+            if average is not None and Decimal(str(average)) != self.expected.average:
+                yield f"tool_calls have the average {average}"
+
+    def find_wrong_words(self) -> Iterator[str]:
+        allowed = self._allowed_numbers()
+        for match in _NUMBER.finditer(self.answer):
+            if _normalise(match[0]) not in allowed:
+                yield f"the number {match[0]}"
+        for claim in _OTHER_CLAIM.finditer(self.answer):
+            yield f'"{claim[0]}" does not follow from the average'
+
+    def _allowed_numbers(self) -> set[str]:
+        """Every number that is true for the question, whether it has to be there."""
+        length = self.period.end - self.period.start
+        numbers = {
+            *(str(n) for n in (self.first.day, self.last_day.day)),
+            *(str(n) for n in (self.first.year, self.last_day.year)),
+            f"{self.first:%H:%M}",
+            f"{self.end:%H:%M}",
+            str(self.expected.coverage),
+            str(self.expected.average),
+            # "The last 7 days", "24 hours", also if the question used a word.
+            str(length // timedelta(days=1)),
+            str(length // timedelta(hours=1)),
+            *re.findall(r"\d+", self.question.period or ""),
+            *(_normalise(number) for number in _NUMBER.findall(self.question.text)),
+        }
+        if not self.expected.count:
+            numbers.add("0")
+        return numbers
+
+    def find_missing(self) -> Iterator[str]:
+        if bool(re.search("[а-яё]", self.answer, re.IGNORECASE)) != (
+            self.question.language == "ru"
+        ):
+            yield "the language of the question"
+        if not _AVERAGE.search(self.answer):
+            yield "the word for the average"
+
+        if self.expected.average is None:
+            if not _NO_DATA.search(self.answer):
+                yield "that there is no data"
+        elif not self._has_average():
+            yield "the average with its unit"
+
+        if not self.is_empty_dataset:
+            yield from self._find_missing_dates()
+        if self.period.unfinished and not _UNFINISHED.search(self.answer):
+            yield "that the period has not finished"
+        if self.expected.count and self.expected.low_coverage:
+            if str(self.expected.coverage) not in self._numbers():
+                yield "the low Coverage"
+
+    def _numbers(self) -> set[str]:
+        return {_normalise(number) for number in _NUMBER.findall(self.answer)}
+
+    def _has_average(self) -> bool:
+        return any(
+            _to_decimal(match[1]) == self.expected.average
+            for match in re.finditer(rf"({_NUMBER.pattern}){_UNIT}", self.answer, re.I)
+        )
+
+    def _find_missing_dates(self) -> Iterator[str]:
+        numbers = self._numbers()
+        words = self.answer.lower()
+        for name, day in (("first", self.first), ("last", self.last_day)):
+            month = _MONTHS[day.month - 1][self.question.language == "en"]
+            if str(day.day) not in numbers or month not in words:
+                yield f"the {name} day of the period"
+            if str(day.year) not in numbers:
+                yield f"the year of the {name} day"
+        if self.has_hours and not {f"{self.first:%H:%M}", f"{self.end:%H:%M}"} <= (
+            numbers
+        ):
+            yield "the hours of the period"
+
+
+def _normalise(number: str) -> str:
+    return number.replace(",", ".")
+
+
+def _to_decimal(number: str) -> Decimal | None:
+    number = _normalise(number)
+    return Decimal(number) if re.fullmatch(r"\d+(?:\.\d+)?", number) else None

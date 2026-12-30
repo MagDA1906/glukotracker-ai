@@ -31,6 +31,7 @@ Dependencies generally flow from API to services, from services to repositories,
 - `app/database/` — database engine and session configuration.
 - `migrations/` — Alembic database migrations.
 - `tests/` — integration and unit tests.
+- `benchmark/` — questions to the real model of the assistant, and their scoring.
 
 ## 4. Analytics Module
 
@@ -498,6 +499,8 @@ Configuration tests complement them: connection settings, the signing secret and
 The `client` fixture is authenticated as a User, `other_client` as another one, and `anonymous_client` has no token. Their Users are inserted directly, but the tokens are real and `get_current_user` is never overridden. The tests set their own random `JWT_SECRET` before importing the application.
 
 No test contacts a real model. Tests of the assistant use the HTTP API with a scripted `LLMProvider` from the `use_provider` fixture, and `OllamaProvider` is tested with mocked HTTP responses.
+
+The real model is measured by a [benchmark](../../README.md#benchmark-of-the-assistant) that is run by hand. It asks through the HTTP API and judges the answer and `tool_calls` with its own calculations, so it notices a mistake that the check of the backend shares. Its scoring is tested without a model, also with answers that are damaged on purpose. Each question is asked several times, because the answers differ between runs although the temperature is 0.
 
 The integration test fixture uses a transaction that is rolled back after each test. Some tests do not use it:
 

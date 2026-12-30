@@ -25,6 +25,7 @@ The application follows a layered structure:
 - `app/database/` — database configuration and sessions.
 - `migrations/` — Alembic migrations.
 - `tests/` — integration and unit tests.
+- `benchmark/` — questions to the real model of the assistant, and their scoring.
 
 Inspect the existing implementation before introducing new abstractions or changing architectural boundaries.
 

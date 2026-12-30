@@ -2,8 +2,8 @@
 
 import json
 from collections.abc import Sequence
-from datetime import datetime
-from typing import Any
+from datetime import datetime, tzinfo
+from typing import Any, Self
 
 from httpx import AsyncClient, Response
 
@@ -31,6 +31,17 @@ def time_in_range(parts: list[str], units: list[str]) -> ToolRequests:
 
 def together(*requests: ToolRequests) -> ToolRequests:
     return ToolRequests(tuple(r for each in requests for r in each.requests))
+
+
+def fixed_datetime(moment: str) -> type[datetime]:
+    """A datetime whose now is always this moment, given in ISO format."""
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromisoformat(moment).astimezone(tz)
+
+    return FixedDatetime
 
 
 async def create_dataset(

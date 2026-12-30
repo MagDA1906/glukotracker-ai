@@ -2,8 +2,6 @@ import logging
 import os
 import secrets
 from collections.abc import AsyncGenerator, Callable, Generator
-from datetime import datetime, tzinfo
-from typing import Self
 
 from tests.database_guard import TEST_DATABASE, ensure_test_database
 
@@ -21,6 +19,7 @@ from app.database.connection import engine
 from app.database.session import get_session
 from app.llm.provider import LLMProvider
 from app.main import app
+from tests.assistant import fixed_datetime
 from tests.llm import UseDeadline, UseNow, UseProvider
 from tests.users import api_client, insert_user
 
@@ -108,13 +107,9 @@ def use_now(monkeypatch: pytest.MonkeyPatch) -> UseNow:
     """Replaces the current time of the assistant, given in ISO format."""
 
     def use(now: str) -> None:
-        class FixedDatetime(datetime):
-            @classmethod
-            def now(cls, tz: tzinfo | None = None) -> Self:
-                return cls.fromisoformat(moment).astimezone(tz)
-
-        moment = now
-        monkeypatch.setattr("app.services.assistant.service.datetime", FixedDatetime)
+        monkeypatch.setattr(
+            "app.services.assistant.service.datetime", fixed_datetime(now)
+        )
 
     return use
 
