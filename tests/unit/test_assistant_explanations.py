@@ -470,6 +470,11 @@ def test_only_the_own_name_of_a_period_is_left_out(
         (DATES_RU, "Средний за с 5 по 12 ноября был", "Средний за {period} был"),
         ("Сахар в 2025 году", "В за 2025 год средний", "За {period} средний"),
         (DATES_RU, "Он за период за 5–12 ноября", "Он за {period}"),
+        (
+            "My average from 28 December to 3 January 2026",
+            "For 28 December to 3 January 2026 ({period}) it",
+            "For {period} it",
+        ),
         (DAYS_EN, "For the period for {period} it", "For {period} it"),
         # "Last week" is another period, but its name gives way to the reference.
         (DAYS_EN, "For last week your", "For {period} your"),
@@ -512,6 +517,86 @@ def test_dates_are_added_to_the_own_name_of_the_period(
 )
 def test_dates_are_never_added_to_make_a_false_period_right(question: str, answer: str):
     assert broken(question, answer, facts_of(question))
+
+
+WEEK_EN = "What was my average last week?"
+WEEK_RU = "Средний сахар на прошлой неделе"
+IN_WEEK = "Last week ({period}) your average glucose was {average}."
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        # What is said of the period.
+        (WEEK_EN, "For part of last week ({period}) your average was {average}."),
+        (WEEK_EN, "Part of last week your average was {average}."),
+        (WEEK_RU, "За часть прошлой недели ({period}) средний сахар был {average}."),
+        (MEAN_EN, "This November ({period}) your average was {average}."),
+        (DATED_NIGHT, "Прошлой ночью средний сахар составил {average}."),
+        (DATED_NIGHT, "Прошлой ночью ({period}) средний сахар составил {average}."),
+        (DATED_NIGHT, "Сегодня ночью ({period}) средний сахар составил {average}."),
+        # Of the value.
+        (WEEK_EN, "Last week ({period}) your average was a perfect {average}."),
+        (WEEK_EN, "Last week ({period}) your average was an awful {average}."),
+        (WEEK_EN, "Last week ({period}) your average fasting glucose was {average}."),
+        (WEEK_RU, "На прошлой неделе ({period}) средний сахар ужасный: {average}."),
+        (WEEK_RU, "На прошлой неделе ({period}) средний сахар натощак – {average}."),
+        (WEEK_EN, "Last week ({period}) your average was {average}, the target."),
+        (WEEK_EN, "Last week ({period}) your average time was {average}."),
+        (WEEK_RU, "На прошлой неделе ({period}) средний процент составил {average}."),
+        (WEEK_RU, "На прошлой неделе ({period}) средний сахар {average}, это предел."),
+        # Of more than the period.
+        (WEEK_RU, "С прошлой недели ({period}) средний сахар был {average}."),
+        (MEAN_RU, "С ноября ({period}) средний сахар был {average}."),
+        (MEAN_EN, "By November ({period}) your average was {average}."),
+        # Of the Coverage.
+        (WEEK_EN, f"{IN_WEEK} The data covers the period minus {{coverage}}."),
+        (WEEK_EN, f"{IN_WEEK} The data covers the period, leaving out {{coverage}}."),
+        (WEEK_EN, f"{IN_WEEK} The data covers only {{coverage}} of the year."),
+        (WEEK_EN, f"{IN_WEEK} The data covers an ample {{coverage}} of the period."),
+        (
+            WEEK_RU,
+            "На прошлой неделе ({period}) средний сахар был {average}."
+            " Остается охватить {coverage} периода.",
+        ),
+        # Without a value.
+        (WEEK_EN, "Last week ({period}) your average was in range: {too_few}."),
+        (WEEK_EN, "Last week ({period}) the maximum was reached: {too_few}."),
+        (WEEK_EN, "Last week ({period}) your average was fantastic: {too_few}."),
+    ],
+)
+def test_nothing_is_added_in_any_words(question: str, answer: str):
+    facts = facts_of(
+        question,
+        coverage="12" if "{coverage}" in answer else "96",
+        count=2 if "{too_few}" in answer else 8640,
+    )
+
+    assert broken(question, answer, facts)
+
+
+@pytest.mark.parametrize(
+    ("question", "unit"),
+    [
+        *((WEEK_EN, "week"), (WEEK_EN, "period"), (MEAN_EN, "month")),
+        *((NIGHT_EN, "night"), (DAYS_EN, "week"), ("My average in 2025", "year")),
+        *(("My average yesterday", "day"), ("My average on 5 November", "day")),
+        ("My average for the last year", "year"),
+    ],
+)
+def test_coverage_is_that_of_the_period(question: str, unit: str):
+    facts = facts_of(question, coverage="12")
+    answer = "For {period} your average glucose was {average}."
+    if "exact dates" in facts["period"].meaning:
+        name = re.search(r'"(.+)"', facts["period"].meaning)
+        assert name is not None
+        answer = f"Your average glucose {name[1]} was {{average}}."
+
+    covered = " The data covers only {coverage} of the "
+    assert messages(question, f"{answer}{covered}{unit}.", facts) == {}
+    assert broken(question, f"{answer}{covered}decade.", facts)
+    other = "year" if unit != "year" else "week"
+    assert broken(question, f"{answer}{covered}{other}.", facts)
 
 
 @pytest.mark.parametrize(

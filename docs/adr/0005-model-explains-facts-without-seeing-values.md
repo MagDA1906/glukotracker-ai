@@ -24,7 +24,7 @@ An answer is returned only if all of these hold. Otherwise the model corrects it
 ## Consequences
 
 - No value, difference, duration, number of measurements or date reaches the model, so whoever runs the model server learns less about the **User**.
-- References, digits and the inserted values are checked exactly. Everything else depends on known words, also numbers in words and the names of values and periods. A wrong statement in an unusual wording can still pass if it stands in a sentence with a reference. Every such case that is found becomes a test.
+- References, digits and the inserted values are checked exactly. Everything else depends on known words, also numbers in words and the names of values and periods. A wrong statement in an unusual wording could pass if it stood in a sentence with a reference, such as "a perfect `{average}`". Since #51 an answer can only consist of a list of plain words besides the names of values and periods, so what remains is what can be said wrongly with those. Every such case that is found becomes a test.
 - Some right answers are rejected because of an unusual wording. The model then needs another call, and sometimes the question ends with an error. We prefer that to a wrong answer.
 - The model cannot adapt a value to its sentence, so values are worded to fit after the words it is told to use.
 - A new value needs a meaning, a wording in both languages and the words it may be called by.

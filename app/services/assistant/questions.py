@@ -11,7 +11,7 @@ import unicodedata
 from app.services.assistant.filters import names_part_of_time
 from app.services.assistant.period_names import match_asked_period
 from app.services.assistant.periods import AllData, Night, Period
-from app.services.assistant.text import fold
+from app.services.assistant.text import blank, fold_dashes
 from app.services.assistant.vocabulary import DOUBTFUL_WORDS
 
 # In place of every letter of a period, so that positions stay the same.
@@ -25,10 +25,18 @@ _GREETING = re.compile(
 # Next to a period they change it: "since November", "по вчера", "не за ноябрь". In
 # "с 5 по 12 ноября" they are a part of its wording.
 _CHANGED = re.compile(
-    r"(?<!\w)(?:from|to|by|as|of|not|around|through|beyond|roughly|approximately"
+    r"(?<!\w)(?:from|to|by|as|of|not|around|through|beyond|some|most|roughly|approximately"
     r"|с|со|от|по|к|ко|не|около|примерно|через|вокруг)"
     rf" {_MARK}+"
-    rf"|{_MARK}+,? (?:or so|plus|или около того|плюс)(?!\w)",
+    # "A week or two", "за день-два", "за месяц с небольшим".
+    rf"|{_MARK}+(?:-\w+"
+    r"|,? (?:or \w+|plus|and a (?:half|bit)|или \w+|плюс|с \w+им)(?!\w))",
+    re.IGNORECASE,
+)
+# "Usually at night" is about many nights.
+_USUALLY = re.compile(
+    r"(?<!\w)(?:usual\w*|typical\w*|normally|generally|regular\w*|обычн\w+|типичн\w+"
+    r"|как правило|регулярн\w+)(?!\w)",
     re.IGNORECASE,
 )
 _COMPARED = re.compile(
@@ -70,11 +78,13 @@ class OwnLimitsError(QuestionError):
 
 def read_period(question: str) -> Period:
     """Return all data if nothing in the question is about time."""
-    text = _GREETING.sub(_blank, _normalise(question))
+    text = _GREETING.sub(blank, _normalise(question))
     periods, rest = _find_periods(text)
 
     # "At night in November" is about many nights.
-    is_repeated = Night(kind="night") in periods and len(periods) > 1
+    is_repeated = Night(kind="night") in periods and (
+        len(periods) > 1 or _USUALLY.search(rest) is not None
+    )
     if is_repeated or names_part_of_time(rest):
         raise PartOfTimeError("Part of the time")
     if _OWN_LIMIT.search(rest):
@@ -119,8 +129,4 @@ def _find_periods(text: str) -> tuple[list[Period], str]:
 
 def _normalise(question: str) -> str:
     text = unicodedata.normalize("NFC", question)
-    return re.sub(r"\s+", " ", re.sub("[‒–—]", "-", fold(text)))
-
-
-def _blank(match: re.Match[str]) -> str:
-    return " " * len(match[0])
+    return re.sub(r"\s+", " ", fold_dashes(text))

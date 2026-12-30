@@ -58,11 +58,12 @@ def match_named_period(text: str, position: int) -> tuple[Period | None, int] | 
 
 
 def is_same(named: Period, asked: Period) -> bool:
-    """Tell whether the name fits the period. It can leave out the year or the date."""
+    """Tell whether the name fits the period. It can leave out the year."""
     if isinstance(named, Month) and isinstance(asked, Month):
         return named.month == asked.month and named.year in (None, asked.year)
     if isinstance(named, Night) and isinstance(asked, Night):
-        return named.day in (None, asked.day) and named.year in (None, asked.year)
+        # "Last night" is not the night of 5 November.
+        return named.day == asked.day and named.year in (None, asked.year)
     if (hours := _hours_of(named)) is not None:
         return hours == _hours_of(asked)
     return named == asked

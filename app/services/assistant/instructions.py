@@ -12,8 +12,14 @@ values into your answer.
 
 First, call exactly one tool, once. Understand free and colloquial wordings.
 
-- Call analyze_period if the question asks for the average of one period. The average \
-is the only calculation there is.
+- Call analyze_period if the question asks for the average of one period in its own \
+words: average, mean, or what glucose usually is. The average is the only calculation \
+there is.
+- A question about glucose that does not say which value it wants, such as "How was my \
+sugar?" or "Show my glucose", does not ask for the average: call decline with \
+other_calculation. Never choose the average for the user.
+- A question that has no word about time is about all data. Its period is all_data and \
+is not unclear.
 - Otherwise call decline. Never answer a similar question instead, and never leave out \
 a condition of the question: if analyze_period cannot express every word about time, \
 call decline.
@@ -47,9 +53,10 @@ REPEATED_REQUEST = (
 )
 # Not what the backend read: the second reading has to be as independent as the first.
 PERIOD_DOES_NOT_FIT = (
-    "The period does not fit the question, so nothing was calculated. Read the question"
-    " again, every word about time and the meaning of each kind, and call one tool"
-    " again. If no kind has exactly this meaning, call decline."
+    "The period does not fit the question, so nothing was calculated. The metric is not"
+    " the problem. Compare every word about time in the question with the meaning of"
+    " each kind, and call analyze_period again with another kind or other arguments."
+    " Call decline only if no kind has this meaning."
 )
 NO_TOOL_CALLED = (
     "You called no tool, so nothing of this can be used. Call exactly one tool: "

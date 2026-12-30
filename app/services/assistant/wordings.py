@@ -82,29 +82,33 @@ AFTER_VALUE = re.compile(
 )
 # Below and above together.
 OUTSIDE = _words(r"outside|out of|вне|за пределами")
-# Between two values of the same kind, the second one needs no name. Any other word
-# could be a wrong one: "the peak was {average}".
-_CONTINUING = (
-    r"a|an|the|this|that|these|it|its|they|which|when|where|then"
-    r"|there|is|are|was|were|has|had|have|you|your|i|in|for|at|with|and|while|but"
-    r"|only|value|figure|number|share|percentage|time|level|glucose|result|than|as"
-    r"|compared|to|total|of|recorded|taken|made|data|recordings?"
-    r"|эт(?:о|от|а|и)|то|та|тот|он[оаи]?|котор\w+|когда|где|тогда|там|был[аои]?"
-    r"|состав\w+|равн\w+|у|вас|вы|ваш\w*|мы|и|а|но|же|при|этом|в|за|на|с|со|чем"
-    r"|сколько|по|сравнению|только|показател\w+|значени\w+|дол[яюие]|процент\w*"
-    r"|врем\w+|уров\w+|глюкоз\w+|сахар\w*|всего|есть|имеется|сделан\w*"
-    r"|записан\w*|данны[ехм]\w*"
+# Between a value and the same one named again, only words that name nothing.
+_CONNECTING = (
+    r"a|an|the|this|that|it|its|which|is|are|was|were|has|had|have|you|your|my|our|i"
+    r"|in|for|at|on|over|during|and|while|but|only|just|merely|by|of|there|also|so|as"
+    r"|эт(?:о|от|а|и|ой|ом)|он[оаи]?|котор\w+|был[аои]?|состав\w+|равн\w+|у|вас|вы"
+    r"|ваш\w*|мо[йяеи]|и|а|но|же|при|этом|в|за|на|только|лишь|всего|есть|имеется|также"
 )
-CONTINUES = _only(_CONTINUING)
-# What can stand after a value or without one, besides names. Everything else there is
-# an addition of the model: "the average was {average}, a sign of".
-ADDS_NOTHING = _only(
-    rf"{_CONTINUING}|period|week|month|year|day|covered|covers?|by|so|also|shows?"
-    r"|calculat\w+|respectively|overall|summary|comparison|target|range|limits?"
-    r"|период\w*|недел\w+|месяц\w*|год\w*|дн\w+|также|чтобы|что|для|расчет\w*"
-    r"|рассчит\w+|соответственно|итог\w*|сравнен\w+|целев\w+|диапазон\w*"
-    r"|предел\w*|границ\w*|показыва\w+|уже|из|об|о"
+CONTINUES = _only(_CONNECTING)
+_PLAIN = (
+    rf"{_CONNECTING}|value|figure|level|glucose|sugar|blood|result|data|dataset|set"
+    r"|available|recordings?|period|covered|calculat\w+|to calculate"
+    r"|значени\w+|уров\w+|показател\w+|глюкоз\w+|сахар\w*|кров\w+|данны[ехм]\w*"
+    r"|набор\w*|период\w*|для|расчет\w*|рассчит\w+"
 )
+# What can stand without a value, besides names.
+ADDS_NOTHING = _only(_PLAIN)
+# Every other word of an answer is rejected. A list of what is false can never be
+# complete: "a perfect {average}", "part of last week", "the period minus {coverage}".
+PLAIN_WORD = _words(_PLAIN)
+# Next to the number of measurements it can be said what they do not allow.
+TOO_FEW_WORD = _words(
+    r"not|cannot|can't|couldn't|can|could|be|because|since|as|due|to|too|few|enough"
+    r"|insufficient|calculable|impossible|possible|unable|reliabl\w+"
+    r"|не|нельзя|невозможно|можно|может|могут|быть|удалось|недостаточно|слишком|мало"
+    r"|так|как|что|чтобы|потому|поскольку|из-за|поэтому"
+)
+WORD = re.compile(r"[^\W\d_]+(?:[-'][^\W\d_]+)*")
 # What the dates of a period can follow besides its name.
 BEFORE_DATES = _words(
     r"for|in|over|during|dates?|from|than|and|with|to|of|between|as"
@@ -174,11 +178,19 @@ YES_OR_NO = re.compile(
 )
 COVERED_PERIOD = re.compile(
     r"\s*(?:of\s+(?:the|this|that)\s+(?:whole\s+|entire\s+|full\s+)?"
-    r"(?:period|month|week|year|day|night)"
+    r"(?P<english>period|month|week|year|day|night)"
     r"|(?:(?:всего|этого|данного|всей|этой|данной)\s+)?"
-    r"(?:периода|месяца|недели|года|дня|ночи))(?!\w)",
+    r"(?P<russian>периода|месяца|недели|года|дня|ночи))(?!\w)",
     re.IGNORECASE,
 )
+RUSSIAN_UNITS = {
+    "периода": "period",
+    "месяца": "month",
+    "недели": "week",
+    "года": "year",
+    "дня": "day",
+    "ночи": "night",
+}
 CLAIMS = _words(
     # Reasons and guesses.
     r"because|due to|owing to|since|caus\w+|reasons?|results? (?:of|from|in)|thanks to"
@@ -241,7 +253,7 @@ FOREIGN = _words(
 # --- The periods an answer names ---
 
 RUSSIAN_MONTHS = [
-    re.compile(rf"(?:(?:в|за|с|со|на) )?(?:{stem})(?!\w)", re.IGNORECASE)
+    re.compile(rf"(?:(?:в|за|на) )?(?:{stem})(?!\w)", re.IGNORECASE)
     for stem in (
         r"январ\w+",
         r"феврал\w+",
@@ -257,9 +269,15 @@ RUSSIAN_MONTHS = [
         r"декабр\w+",
     )
 ]
-# Any case, such as «данные прошлой недели», which no question needs.
+# "This November" can be another one than that of the question, and "by November" is
+# more than it.
+WHICH = re.compile(
+    r"(?<!\w)(?:this|that|to|with|by|from|эт(?:от|ом|ого|им)|по|к|от|с|со) $",
+    re.IGNORECASE,
+)
+# Any case, such as «за прошлую неделю» and «прошлой неделей».
 RUSSIAN_CALENDAR = re.compile(
-    r"(?:(?:в|за|с|со|на) )?(?P<which>эт|текущ|прошл|предыдущ)\w+ (?:календарн\w+ )?"
+    r"(?:(?:в|за|на) )?(?P<which>эт|текущ|прошл|предыдущ)\w+ (?:календарн\w+ )?"
     r"(?P<unit>недел|месяц|год)\w*(?!\w)",
     re.IGNORECASE,
 )
