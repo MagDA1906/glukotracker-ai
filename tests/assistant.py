@@ -1,6 +1,7 @@
 """Questions to the assistant and the data they are about, for tests."""
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import datetime, tzinfo
 from typing import Any, Self
@@ -19,9 +20,30 @@ from app.llm.provider import (
 DATASETS = "/api/v1/datasets"
 
 
+# The words for the average in the questions of the tests.
+_AVERAGE = re.compile(r"\b(?:average|mean|в среднем|средн\w+)\b", re.IGNORECASE)
+
+
 def analyze(kind: str = "all_data", **period: Any) -> ToolRequests:
-    arguments = {"metric": "average", "period": {"kind": kind, **period}}
+    """Choose the average, for a question that says "average"."""
+    arguments = {
+        "metric": "average",
+        "metric_words": "average",
+        "period": {"kind": kind, **period},
+    }
     return ToolRequests((ToolRequest("analyze_period", arguments),))
+
+
+def quoting(question: str, requests: ToolRequests) -> ToolRequests:
+    """Quote the word of this question instead, as the real model does."""
+    words = _AVERAGE.search(question)
+    assert words is not None
+    return ToolRequests(
+        tuple(
+            ToolRequest(r.name, r.arguments | {"metric_words": words[0]})
+            for r in requests.requests
+        )
+    )
 
 
 def decline(reason: str = "other_calculation") -> ToolRequests:

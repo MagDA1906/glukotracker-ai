@@ -198,11 +198,12 @@ Each database read is its own short transaction, so no connection is held while 
 
 | Tool | Arguments |
 |---|---|
-| `analyze_period` | `metric`: `average`, or `not_named` if the question does not say which value it wants; `period`: a [kind](#periods) and what belongs to it |
+| `analyze_period` | `metric`: `average`, or `not_named` if the question does not say which value it wants; `metric_words`: the words of the question that ask for it; `period`: a [kind](#periods) and what belongs to it |
 | `decline` | `reason`: `other_calculation`, `several_questions`, `part_of_the_time`, `unclear_period`, `medical` or `off_topic` |
 
 - A `decline` is final, also next to an analysis or with an unknown reason. Any metric but `average` is declined as `other_calculation`. The same analysis requested twice counts as one.
-- The backend does not notice if the model chooses the average for a question about something else, because it does not read this from the words. The answer always says that its value is the average, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many such questions.
+- `metric_words` have to stand in the question and to be more than words for glucose or time. Otherwise the question is declined: for "How is my sugar?" there is nothing to quote. The backend does not check what the words mean. The answer always says that its value is the average, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many questions about other values.
+- A month or a year without its number, as the model chooses it for «за год», is one counted back from now. Like every period it has to agree with the reading of the backend.
 - The backend words every refusal, in Russian if the question has Cyrillic letters and otherwise in English. It says what is available and gives an example.
 
 `tool_calls` show the analysis that ran, for example:

@@ -156,7 +156,7 @@ class AssistantService:
             except PeriodError:
                 return False
 
-        choice = await self._choose(messages, fits)
+        choice = await self._choose(messages, question, fits)
         if isinstance(choice, DeclineReason):
             return _decline(choice.value, word_refusal(choice, russian=russian))
 
@@ -184,7 +184,10 @@ class AssistantService:
         return AssistantAnswer(answer=answer, tool_calls=[tool_call])
 
     async def _choose(
-        self, messages: list[Message], fits: Callable[[Analysis], bool]
+        self,
+        messages: list[Message],
+        question: str,
+        fits: Callable[[Analysis], bool],
     ) -> Analysis | DeclineReason:
         """Let the model choose what to calculate, and once more if it does not fit.
 
@@ -201,7 +204,7 @@ class AssistantService:
 
             messages.append(reply)
             try:
-                choice = read_choice(reply.requests)
+                choice = read_choice(reply.requests, question)
             except RequestError as error:
                 # Without the names: the model could have put anything there.
                 logger.warning("Choice rejected: invalid request")
