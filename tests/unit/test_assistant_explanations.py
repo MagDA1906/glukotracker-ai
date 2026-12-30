@@ -562,6 +562,8 @@ IN_WEEK = "Last week ({period}) your average glucose was {average}."
         # Without a value.
         (WEEK_EN, "Last week ({period}) your average was in range: {too_few}."),
         (WEEK_EN, "Last week ({period}) the maximum was reached: {too_few}."),
+        (WEEK_EN, "Last week ({period}) your average glucose was {too_few}."),
+        (WEEK_RU, "На прошлой неделе ({period}) средний сахар составил {too_few}."),
         (WEEK_EN, "Last week ({period}) your average was fantastic: {too_few}."),
     ],
 )

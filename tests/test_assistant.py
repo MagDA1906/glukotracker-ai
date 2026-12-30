@@ -321,7 +321,10 @@ def ollama_call(name: str, **arguments: Any) -> dict[str, Any]:
 
 
 ANALYZE_ALL_DATA = ollama_call(
-    "analyze_period", metric="average", period={"kind": "all_data"}
+    "analyze_period",
+    metric="average",
+    metric_words="average",
+    period={"kind": "all_data"},
 )
 
 
@@ -352,6 +355,7 @@ PRIVATE_QUESTION = "PRIVATE-WORD: my average in November 2025?"
 ANALYZE_NOVEMBER = ollama_call(
     "analyze_period",
     metric="average",
+    metric_words="average",
     period={"kind": "month", "month": 11, "year": 2025},
 )
 

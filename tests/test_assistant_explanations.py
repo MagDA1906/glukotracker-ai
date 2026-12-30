@@ -8,7 +8,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.llm.provider import TextAnswer, ToolRequests, UserMessage
-from tests.assistant import analyze, ask, create_dataset, explain, measured
+from tests.assistant import analyze, ask, create_dataset, explain, measured, quoting
 from tests.llm import ScriptedProvider, UseProvider
 
 QUESTION = "What was my average in October 2025?"
@@ -147,19 +147,18 @@ async def test_invented_reason_is_rejected_in_russian(
     client: AsyncClient, use_provider: UseProvider, reason: str
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
+    question = "Какой был средний сахар в октябре 2025 года?"
     good = "В октябре ({period}) средний уровень глюкозы составил {average}"
     coverage = " Данные охватывают только {coverage}."
     provider = use_provider(
         ScriptedProvider(
-            IN_OCTOBER,
+            quoting(question, IN_OCTOBER),
             TextAnswer(f"{good}{reason}.{coverage}"),
             TextAnswer(f"{good}.{coverage}"),
         )
     )
 
-    response = await ask(
-        client, dataset_id, question="Какой был средний сахар в октябре 2025 года?"
-    )
+    response = await ask(client, dataset_id, question=question)
 
     assert response.json()["answer"] == (
         "В октябре (1–31 октября 2025 года) средний уровень глюкозы составил 7,5"

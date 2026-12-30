@@ -1,5 +1,6 @@
 """The tools the model may request, and the result that the client gets."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,8 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
 from app.services.assistant.periods import Interval, MonthDay, Period
+from app.services.assistant.text import fold
+from app.services.assistant.vocabulary import DOUBTFUL_WORDS
 
 # Fewer would reveal single values. It lowers that risk but does not remove it.
 MIN_MEASUREMENTS = 4
@@ -59,14 +62,17 @@ _KINDS = {
     "last_months": "the last n months back from now. n 1 for «за месяц», the last month"
     " and the past month, n 6 for «за полгода», n 12 for «за год» and the last year",
     "month": "a month by its name, with month",
-    "year": "a year by its number, such as 2025, with year. Not «за год»",
+    "year": "a year by its number, such as 2025, with year",
     "dates": "one day or a range of days by their dates, with start and end",
 }
 
 _PERIOD_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "description": (
-        "The period exactly as the question names it. kind is one of these. "
+        "The period exactly as the question names it. «за» with a unit alone («за"
+        " неделю», «за месяц», «за год»), and the last or the past with the, are"
+        " counted back from now: last_weeks or last_months. They are never a calendar"
+        " week, month or year. kind is one of these. "
         + " ".join(f"{kind}: {meaning}." for kind, meaning in _KINDS.items())
     ),
     "properties": {
@@ -108,9 +114,18 @@ ANALYZE_TOOL = ToolDefinition(
                     " glucose."
                 ),
             },
+            "metric_words": {
+                "type": "string",
+                "description": (
+                    "The words of the question that ask for this metric, copied"
+                    " exactly in its language, such as «средний», «обычно» or"
+                    " average. Empty if metric is not_named: glucose, sugar and how"
+                    " are no such words."
+                ),
+            },
             "period": _PERIOD_PARAMETERS,
         },
-        "required": ["metric", "period"],
+        "required": ["metric", "metric_words", "period"],
         "additionalProperties": False,
     },
 )
@@ -177,6 +192,17 @@ class RequestError(ValueError):
     """Explains to the model what is wrong with its requests."""
 
 
+# What a question about glucose has without asking for any value of it.
+_NAMES_NO_VALUE = re.compile(
+    r"(?<!\w)(?:glucose|sugars?|blood|levels?|numbers?|data|how|what|which|s|is|was|are"
+    r"|were|did|do|does|the|a|an|i|me|my|of|in|on|for|about|at|to|like|show|tell|give"
+    r"|check"
+    r"|глюкоз\w*|сахар\w*|кров\w*|уров\w+|показател\w+|данны\w+|значени\w+|как\w*|что"
+    r"|сколько|был\w*|есть|у|меня|мне|мо[йяеи]|моя|моей|мою|моего|и|в|на|за|по|с|со|о"
+    r"|про|покажи\w*|скажи\w*|расскажи\w*|дай\w*)(?!\w)"
+)
+
+
 # Only the arguments that belong to the kind are read. A needless one cannot do harm,
 # because the period is compared with that of the question.
 class _PeriodArguments(BaseModel):
@@ -190,13 +216,16 @@ class _PeriodArguments(BaseModel):
 
 class _AnalysisArguments(BaseModel):
     metric: str
+    metric_words: str = ""
     period: dict[str, Any] = Field(default_factory=dict)
 
 
 _PERIOD: TypeAdapter[Period] = TypeAdapter(Period)
 
 
-def read_choice(requests: Sequence[ToolRequest]) -> Analysis | DeclineReason:
+def read_choice(
+    requests: Sequence[ToolRequest], question: str
+) -> Analysis | DeclineReason:
     """Return what the model chose, or raise RequestError if it is no choice."""
     for request in requests:
         if request.name == DECLINE_TOOL.name:
@@ -219,11 +248,38 @@ def read_choice(requests: Sequence[ToolRequest]) -> Analysis | DeclineReason:
         raise RequestError(
             "Invalid arguments. analyze_period needs metric and period."
         ) from None
-    if arguments.metric != Metric.AVERAGE:
-        # It understood that something else is asked for.
+    if arguments.metric != Metric.AVERAGE or not _asks_for_a_value(
+        arguments.metric_words, question
+    ):
+        # It understood that something else is asked for, or cannot show that this is.
         return DeclineReason.OTHER_CALCULATION
 
     return Analysis(Metric.AVERAGE, _read_period(arguments.period))
+
+
+def _asks_for_a_value(words: str, question: str) -> bool:
+    """Tell whether the question has these words, and not only words for glucose.
+
+    What they mean is left to the model. But it chose the average for "How is my
+    sugar?" at times, and then there is nothing in the question that it can show.
+    """
+    asked = _split(question)
+    quoted = _split(words)
+    if not all(any(_is_same_word(word, other) for other in asked) for word in quoted):
+        return False
+
+    # "Sugar for the year" neither.
+    others = DOUBTFUL_WORDS.sub("", _NAMES_NO_VALUE.sub("", " ".join(quoted)))
+    return re.search(r"[^\W\d]", others) is not None
+
+
+def _split(text: str) -> list[str]:
+    return re.findall(r"\w+", fold(text).lower())
+
+
+def _is_same_word(quoted: str, asked: str) -> bool:
+    """The model quoted "средняя" for "среднюю". Short words have to be the same."""
+    return quoted == asked or (len(quoted) > 5 and asked.startswith(quoted[:-2]))
 
 
 def _read_reason(arguments: dict[str, Any]) -> DeclineReason:
@@ -246,6 +302,12 @@ def _read_period(arguments: dict[str, Any]) -> Period | None:
 
 def _choose_arguments(period: _PeriodArguments) -> dict[str, Any]:
     match period.kind:
+        # "A month" and "a year" without saying which: «за год». The bounds still have
+        # to be those that the backend read.
+        case "month" if period.month is None:
+            return {"kind": "last_months", "n": 1}
+        case "year" if period.year is None:
+            return {"kind": "last_months", "n": 12}
         case "last_hours" | "last_days" | "last_weeks" | "last_months":
             return {"n": period.n}
         case "month":

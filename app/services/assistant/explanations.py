@@ -44,6 +44,7 @@ from app.services.assistant.wordings import (
     COVERED_PERIOD,
     DIRECTIONS,
     FOREIGN,
+    IS_BEFORE,
     LABEL,
     LABEL_NAMES,
     LATIN,
@@ -240,6 +241,13 @@ class _Check:
                 "The time outside the target range is not asked for: do not name it",
             )
         for use in self.uses:
+            if use.fact.kind is FactKind.TOO_FEW and self._stands_for_the_average(use):
+                there_are = "есть только" if self.russian else "there are only"
+                self._add(
+                    Rule.NAMES,
+                    f"{_quote(use)}: it is not the average. Write it such as"
+                    f' "{there_are} {_quote(use)}"',
+                )
             if use.fact.kind in _CALLED and self._stands_for_a_period(use):
                 self._add(
                     Rule.NAMES,
@@ -347,6 +355,16 @@ class _Check:
         ) or any(
             name.end <= use.start and self.text[name.end : use.start].strip() == "("
             for name in self.names
+        )
+
+    def _stands_for_the_average(self, use: _Use) -> bool:
+        """Tell whether it says that the average was a number of measurements."""
+        start, _ = self._sentence_of(use)
+        verb = IS_BEFORE.search(self.own_words, start, use.start)
+        return verb is not None and any(
+            _name_of(label) is ValueName.AVERAGE
+            for label in self.labels
+            if start <= label.start() < verb.start()
         )
 
     def _has_its_place(self, use: _Use) -> bool:

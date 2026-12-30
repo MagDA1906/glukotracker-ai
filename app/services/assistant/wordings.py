@@ -118,6 +118,9 @@ PUNCTUATION = " ,:(–—-"
 VERB_NEXT = re.compile(
     r"\s*(?:is|was|were|был\w*|составил\w*|это|[–—-])", re.IGNORECASE
 )
+IS_BEFORE = re.compile(
+    r"(?<!there )(?<!\w)(?:is|was|were|был[аои]?|состав\w+|равн\w+)\W*$", re.IGNORECASE
+)
 OF_THE_TIME = re.compile(r"\s*(?:of the time|времени)(?!\w)", re.IGNORECASE)
 # A glucose value never follows these, but a period does.
 BEFORE_PERIOD = re.compile(r"(?<!\w)(?:for|in|during|over|за|в)\s*$", re.IGNORECASE)

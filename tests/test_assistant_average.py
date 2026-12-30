@@ -27,6 +27,7 @@ from tests.assistant import (
     explain,
     facts_given,
     measured,
+    quoting,
     together,
 )
 from tests.llm import ScriptedProvider, UseNow, UseProvider
@@ -142,7 +143,7 @@ async def test_average_of_a_night(
             *every_15_minutes(night + timedelta(hours=6), 2, "15"),
         ),
     )
-    use_provider(ScriptedProvider(analyze("night"), explain))
+    use_provider(ScriptedProvider(quoting(question, analyze("night")), explain))
 
     response = await ask(
         client, dataset_id, question=question, timezone="Europe/Berlin"
@@ -196,9 +197,11 @@ async def test_too_few_measurements_give_no_average(
         (now + timedelta(hours=1), "5.55"),
     ]
     dataset_id = await create_dataset(client, measured(*inside, *outside))
-    provider = use_provider(ScriptedProvider(analyze("last_hours", n=24), explain))
+    question = "Средний сахар за сутки"
+    chosen = quoting(question, analyze("last_hours", n=24))
+    provider = use_provider(ScriptedProvider(chosen, explain))
 
-    response = await ask(client, dataset_id, question="Средний сахар за сутки")
+    response = await ask(client, dataset_id, question=question)
 
     assert response.status_code == 200
     [tool_call] = response.json()["tool_calls"]
@@ -300,7 +303,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
 ):
     use_now(NOW)
     dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(chosen, explain))
+    provider = use_provider(ScriptedProvider(quoting(question, chosen), explain))
 
     response = await ask(client, dataset_id, question=question, timezone="Asia/Tokyo")
 
@@ -424,6 +427,9 @@ async def test_answer_has_the_days_that_the_period_includes(
         ("Средний сахар за неделю", analyze("last_days", n=7)),
         ("Средний сахар за неделю", analyze("last_weeks", n=1)),
         ("My average for the last year", analyze("last_months", n=12)),
+        # The model says "a year" and not which one.
+        ("Средний сахар за год", analyze("year")),
+        ("Средний сахар за месяц", analyze("month")),
         ("My average last month", IN_NOVEMBER),
         ("My average in November", analyze("month", month=11, year=2026)),
         ("My average in November", analyze("dates", start="11-01", end="11-30")),
@@ -452,7 +458,7 @@ async def test_readings_with_the_same_bounds_agree(
 ):
     use_now(NOW)
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    provider = use_provider(ScriptedProvider(chosen, explain))
+    provider = use_provider(ScriptedProvider(quoting(question, chosen), explain))
 
     response = await ask(client, dataset_id, question=question)
 
@@ -499,7 +505,9 @@ async def test_another_period_is_read_once_more_without_being_told_the_right_one
 ):
     use_now(NOW)
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    provider = use_provider(ScriptedProvider(wrong, right, explain))
+    provider = use_provider(
+        ScriptedProvider(quoting(question, wrong), quoting(question, right), explain)
+    )
 
     response = await ask(client, dataset_id, question=question)
 
@@ -529,13 +537,98 @@ async def test_two_different_readings_end_with_a_clarification(
 ):
     use_now(NOW)
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    provider = use_provider(ScriptedProvider(wrong, wrong, right, explain))
+    provider = use_provider(
+        ScriptedProvider(*[quoting(question, wrong)] * 2, right, explain)
+    )
 
     response = await ask(client, dataset_id, question=question)
 
     assert_no_values(response)
     assert re.search("о каком периоде|which period", response.json()["answer"])
     assert len(provider.calls) == 2
+
+
+# --- The model has to show what asks for the average ---
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        ("Какой у меня обычно сахар?", "обычно"),
+        ("What does my sugar average out to?", "average out"),
+        ("What's my typical glucose?", "typical glucose"),
+        ("УСРЕДНЁННЫЙ сахар?", "усредненный"),
+        # Another form of the same word.
+        ("Дай среднюю за всё время", "средняя"),
+        ("How high was I, on average?", "on average"),
+    ],
+)
+async def test_any_words_of_the_question_can_ask_for_the_average(
+    client: AsyncClient, use_provider: UseProvider, question: str, words: str
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER))
+    use_provider(ScriptedProvider(quoted(words), explain))
+
+    response = await ask(client, dataset_id, question=question)
+
+    assert len(response.json()["tool_calls"]) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        # What the real model answered with an average. It has nothing to show.
+        ("Как мой сахар?", ""),
+        ("Как мой сахар?", "мой сахар"),
+        ("How is my sugar?", "How is my sugar"),
+        ("Какой у меня уровень глюкозы?", "Какой у меня уровень глюкозы"),
+        # Not in the question.
+        ("Как мой сахар?", "средний"),
+        ("How is my sugar?", "average"),
+        ("How is my sugar at the meantime?", "mean"),
+        ("How is my sugar?", "?"),
+    ],
+)
+async def test_an_average_that_the_question_does_not_ask_for_is_declined(
+    client: AsyncClient, use_provider: UseProvider, question: str, words: str
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER))
+    provider = use_provider(ScriptedProvider(quoted(words), explain))
+
+    response = await ask(client, dataset_id, question=question)
+
+    assert_no_values(response)
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "kind", "words"),
+    [
+        ("Как мой сахар за неделю?", {"kind": "last_weeks", "n": 1}, "сахар за неделю"),
+        ("Glucose last week", {"kind": "previous_week"}, "Glucose last week"),
+    ],
+)
+async def test_the_period_does_not_ask_for_the_average(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    question: str,
+    kind: dict[str, Any],
+    words: str,
+):
+    dataset_id = await create_dataset(client, measured(*OCTOBER))
+    use_provider(ScriptedProvider(quoted(words, **kind), explain))
+
+    assert_no_values(await ask(client, dataset_id, question=question))
+
+
+def quoted(words: str, **period: Any) -> ToolRequests:
+    [request] = analyze(**period).requests
+    return ToolRequests(
+        (ToolRequest(request.name, request.arguments | {"metric_words": words}),)
+    )
 
 
 # --- Refusals and clarifications ---
@@ -751,7 +844,9 @@ async def test_model_receives_the_question_and_only_the_meaning_of_the_result(
     use_now(NOW)
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
     provider = use_provider(
-        ScriptedProvider(analyze(), TextAnswer("It is good."), explain)
+        ScriptedProvider(
+            quoting(question, analyze()), TextAnswer("It is good."), explain
+        )
     )
 
     response = await ask(client, dataset_id, question=f"  {question}\n")
