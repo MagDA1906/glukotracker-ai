@@ -7,9 +7,9 @@ from app.llm.provider import (
     LLMUnavailableError,
 )
 from app.services.assistant.errors import (
+    ExplanationError,
     ModelCallsUsedUpError,
     NoResultError,
-    OwnNumbersError,
 )
 from app.services.errors import DatasetNotFoundError
 
@@ -19,7 +19,7 @@ STATUS_CODES: dict[type[Exception], int] = {
     LLMResponseError: status.HTTP_502_BAD_GATEWAY,
     ModelCallsUsedUpError: status.HTTP_502_BAD_GATEWAY,
     NoResultError: status.HTTP_502_BAD_GATEWAY,
-    OwnNumbersError: status.HTTP_502_BAD_GATEWAY,
+    ExplanationError: status.HTTP_502_BAD_GATEWAY,
     LLMUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     LLMTimeoutError: status.HTTP_504_GATEWAY_TIMEOUT,
 }

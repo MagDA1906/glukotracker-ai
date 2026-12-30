@@ -66,7 +66,7 @@ Requires Python 3.12+ and Docker with Compose.
 
    An answer can take a minute or longer, depending on the machine.
 
-   Questions can be in Russian or English. If the backend does not understand every word of a question, it gives no values and asks for another wording, because they could be for the wrong period. If it is not clear which value is meant, it asks back. The [architecture overview](docs/architecture/overview.md#reading-the-question) describes the wordings.
+   Questions can be in Russian or English. If the backend does not understand every word of a question, it gives no values and asks for another wording, because they could be for the wrong period. If it is not clear which value is meant, it asks back. The model chooses what to calculate and words the answer, but it never sees a value: the backend checks the text and puts every number and date into it. The [architecture overview](docs/architecture/overview.md#reading-the-question) describes the wordings.
 
 Optional settings, from the environment or `.env`:
 
@@ -79,7 +79,7 @@ Optional settings, from the environment or `.env`:
 
 The API logs to standard error which stage of a question failed, without its content. See the [architecture overview](docs/architecture/overview.md#logging).
 
-**`OLLAMA_BASE_URL` is a trust boundary.** Whoever runs that server receives the questions as written and aggregates of health data. With the default address they stay on this machine. Set another one only if you trust its operator and the network in between, and use HTTPS. Proxy settings of the system are ignored for this connection.
+**`OLLAMA_BASE_URL` is a trust boundary.** Whoever runs that server receives the questions as written, which can contain health data, and what is calculated for them, but no calculated values. With the default address they stay on this machine. Set another one only if you trust its operator and the network in between, and use HTTPS. Proxy settings of the system are ignored for this connection.
 
 ## Development
 

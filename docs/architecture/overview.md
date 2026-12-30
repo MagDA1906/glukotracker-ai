@@ -146,19 +146,19 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 
 ## 7. Assistant
 
-`POST /api/v1/datasets/{dataset_id}/ask` answers a question about one Dataset in natural language. The backend reads from the question what it is about and computes every number. A language model chooses the tools and the values, and explains the results. [ADR 0003](../adr/0003-llm-sees-only-aggregates.md) and [ADR 0004](../adr/0004-read-periods-from-the-question.md) explain why.
+`POST /api/v1/datasets/{dataset_id}/ask` answers a question about one Dataset in natural language. The backend owns the data and every numeric fact: it reads from the question what it is about, computes every number and puts it into the answer. A language model chooses the tools and the values, and explains the results without seeing them. [ADR 0003](../adr/0003-llm-sees-only-aggregates.md), [ADR 0004](../adr/0004-read-periods-from-the-question.md) and [ADR 0005](../adr/0005-model-explains-facts-without-seeing-values.md) explain why.
 
 ### Request and Response
 
 - The request is `{"question", "timezone"}`. The question is trimmed and has 1 to 1000 characters. `timezone` is an optional IANA name, `UTC` by default.
-- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty only if the question was declined or asked back; an answer always comes after a tool ran. Results of tools that ran are left out if they do not belong to the question, see [Unsupported Filters](#unsupported-filters).
+- The response is `{"answer", "tool_calls": [{"name", "arguments", "result"}]}`. The backend records `tool_calls` itself and lists only tools that ran, whatever the model claims. The list is empty only if the question was declined or asked back; an answer always comes after a tool ran.
 - Each request is independent. Questions and answers are not stored.
 
 ### Structure
 
 - `app/llm/provider.py` defines `LLMProvider`: messages and tool definitions in, a text answer or tool requests out. Its types and errors do not depend on any provider.
 - `app/llm/ollama.py` implements it with Ollama's chat endpoint, without streaming and with temperature 0. Text next to tool requests is ignored.
-- `app/services/assistant/` holds the [reading of questions](#reading-the-question), the instructions, the tools and the loop between the model and the tools. It knows only `LLMProvider`. Tools read data through AnalyticsService.
+- `app/services/assistant/` holds the [reading of questions](#reading-the-question), the instructions, the tools, the [facts](#facts), the [check of the explanation](#check-of-the-explanation) and the loop between the model and the tools. It knows only `LLMProvider`. Tools read data through AnalyticsService.
 
 ### Tools
 
@@ -170,10 +170,11 @@ Errors are checked in the order `401`, `422`, `404`, `409`. The exception is a b
 | `report_unsupported_filter` | none | never runs, see [Unsupported Filters](#unsupported-filters) |
 
 - The model chooses the values, and the backend compares this [choice](#choice-of-the-model) with the question. The result is always complete, whatever was chosen; `arguments` in `tool_calls` have the choice.
-- The model cannot name a period or a limit, not even the right one: any such argument is an error. One request runs for every period of the question, so none can be left out. The model gets the results together, as `{"periods": [...]}` if there are several. `tool_calls` have one entry for each period, in the order of the question.
-- Times are in the time zone of the request, so the model has nothing to convert.
+- The model cannot name a period or a limit, not even the right one: any such argument is an error. One request runs for every period of the question, so none can be left out. `tool_calls` have one entry for each period, in the order of the question.
+- Results are for the client. The model gets only their [meaning](#facts).
+- Times are in the time zone of the request.
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up. The times of the minimum and maximum are not given.
-- With fewer than 4 measurements in the period, the result of `get_statistics` and `get_time_in_range` is only `start`, `end`, `first_day`, `last_day`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent, both for the model and in the response. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
+- With fewer than 4 measurements in the period, the result of `get_statistics` and `get_time_in_range` is only `start`, `end`, `first_day`, `last_day`, `timezone`, `measurement_count` and `insufficient_data: true`. The values are absent. This makes it harder to learn single values but does not guarantee privacy: a minimum is always one measurement, and periods can be varied between questions.
 - The backend calculates the differences between periods, see [Comparisons](#comparisons).
 
 #### Time in Range and Coverage
@@ -204,16 +205,16 @@ The result of `get_time_in_range` for an hour of which 40 minutes are covered:
 
 - The calculation is the one of the [analytics module](#time-in-range): no interpolation, and a value holds until the next measurement, for at most 15 minutes. The rest of a longer gap is not covered.
 - The limits are 3.9 and 10.0 mmol/L, each one separately, unless the [question names others](#reading-the-question). The applied limits are also in `arguments`. Values are compared with them exactly, and those equal to a limit are in range.
-- The three percentages are shares of the covered time. **Coverage** (`coverage_percentage`) is the covered time divided by the length of the period, up to now if it has not finished. `low_coverage` is true if it is below 70% before rounding. The model is then told in the `note` to say that the data covers only part of the period.
+- The three percentages are shares of the covered time. **Coverage** (`coverage_percentage`) is the covered time divided by the length of the period, up to now if it has not finished. `low_coverage` is true if it is below 70% before rounding. The answer then has to state it.
 - Percentages are calculated from exact durations and rounded to one decimal, so the three can add up to 99.9 or 100.1.
-- Durations are text in hours and minutes without zero parts, never in days, however long they are: `51 h`, `518 h 5 min`, `0 min`. So the model has nothing to convert. Each is rounded to whole minutes on its own, half a minute up, so the first three can differ from `covered_duration` by a minute.
-- Durations count only covered time and are never scaled up to the whole period. The model is therefore told to give `covered_duration` with any of the others. They are real elapsed time: a completely covered day on which clocks change has `23 h` or `25 h`.
+- Durations are text in hours and minutes without zero parts, never in days, however long they are: `51 h`, `518 h 5 min`, `0 min`. Each is rounded to whole minutes on its own, half a minute up, so the first three can differ from `covered_duration` by a minute.
+- Durations count only covered time and are never scaled up to the whole period. In an answer a duration therefore always comes with the covered one. They are real elapsed time: a completely covered day on which clocks change has `23 h` or `25 h`.
 - The last measurement before the period can hold into it for up to 15 minutes. It does not count towards the 4 that are needed. A period without any duration, such as `today` at 00:00, is insufficient data.
-- There is no field for the time outside the **Target Range**. Asked about it, the model is instructed to give below and above separately.
+- There is no field for the time outside the **Target Range**. Asked about it, the answer gives below and above separately.
 
 #### Comparisons
 
-The model must not calculate, but with only two values it often subtracted them itself, even when told not to. So the result of `get_statistics` has the differences from every period before it in the same question, and so does that of `get_time_in_range`:
+The result of `get_statistics` has the differences from every period before it in the same question, and so does that of `get_time_in_range`:
 
 ```json
 "compared_with": [
@@ -245,13 +246,12 @@ The model must not calculate, but with only two values it often subtracted them 
 ]
 ```
 
-- For `get_time_in_range` the entries are `in_range_percentage`, `below_range_percentage` and `above_range_percentage`, with differences in percentage points. Differences between durations are not given: periods differ in length and **Coverage**, so they would mislead. Asked for one, the model is instructed to give both durations and the difference between the percentages.
+- For `get_time_in_range` the entries are `in_range_percentage`, `below_range_percentage` and `above_range_percentage`, with differences in percentage points. Differences between durations are not given: periods differ in length and **Coverage**, so they would mislead. Asked for one, the answer gives both durations.
 - `start`, `end`, `first_day` and `last_day` are those of the other period.
-- `difference` is never negative. `higher_in` is the period with the higher value, and is `null` if the difference is 0.0. With a direction instead ("lower"), the model took it for that of the wrong period, saw a contradiction and subtracted the values itself.
+- `difference` is never negative. `higher_in` is the period with the higher value, and is `null` if the difference is 0.0.
 - The difference is calculated from the exact values and rounded once. It can therefore differ by 0.1 from the difference between the rounded values: 6.54 and 8.25 are shown as 6.5 and 8.3, and the difference is 1.7.
 - The field is absent if there is nothing to compare with. A period with too few measurements is never compared, because the difference would reveal the withheld values.
-- As in the result itself, the model does not see `start` and `end`. The exception is periods with the same days as another one in the result, such as the last 3 and the last 12 hours: nothing else tells them apart.
-- Relative differences in percent, the spread between minimum and maximum and other derived values are not available. The model is instructed to say so. It did not recall this from the instructions alone, so the result it sees also has a `note` with the rule next to the values. The note is not in `tool_calls`. Neither is a guarantee, so the backend also [checks the answer](#numbers-in-an-answer).
+- Relative differences in percent, the spread between minimum and maximum and other derived values are not available.
 
 #### Choice of the Model
 
@@ -260,7 +260,7 @@ The model decides from the words of the question which values to request. The ba
 - The first tools that run must together choose exactly the values of the question. If one is missing or not asked for, none of the requests runs, and the model gets an error that names it. Later requests of the same question can repeat values but not choose others.
 - Reading a period only needs its words, so no model takes part in it ([ADR 0004](../adr/0004-read-periods-from-the-question.md)). Choosing what to calculate is the work of the model, and the comparison makes sure that a wrong choice is never answered.
 - For a general question the model is told the summary. For any other it is only told that the question names its values, so the choice is its own. If it names a part of the time without a unit, the model is told to use percentages: this is a rule of the backend, which the words cannot tell it. In a trial it otherwise asked for both units.
-- Text without any tool result is not an answer. The model is asked once to request tools; this is the same single correction as for [numbers](#numbers-in-an-answer).
+- Text without any tool result is not an answer. The model is asked once to request tools; this is the same single correction as for an [explanation](#check-of-the-explanation).
 
 ### Reading the Question
 
@@ -322,15 +322,16 @@ The backend (`app/services/assistant/periods.py`) computes the bounds of each pe
 - `n` is a positive integer that does not reach back before the year 1.
 - `arguments` in `tool_calls` hold the period of the question and the computed `start` and `end`. For `dates` these bounds replace the requested days, so `start` and `end` mean the same for every period. The result repeats these bounds, so that a client can show it on its own, and adds the `timezone` of the request. `end` is the bound that was actually used, after cutting at now. Both bounds are `null` for `all_data` if there is no measurement before now; the result is then insufficient data.
 - `first_day` and `last_day` in the result are the days of the period in the time zone of the request, both included: 14 and 20 December for the week that ends at 21 December 00:00. They are `null` if the bounds are.
-- The model sees the result without `start` and `end`, and with the `note` described above. In trials it named the day of `end`, which is not included, as the last one, even with an instruction not to. `first_day` and `last_day` are enough to name a calendar period with the year that was chosen. If the period was cut at now, the `note` says that it has not finished yet: when the model had to compare `last_day` with today itself, it often did not mention it. Periods counted back from now do not begin with a whole day, so the model is instructed to name them that way.
+- An answer states the dates of every period, with the year. A period that was cut at now is stated as not finished. One counted back from now does not begin with a whole day, so its times are stated as well.
 
 #### Unsupported Filters
 
-Questions can only be about the periods above. Filters by time of day, such as "at night", by day of the week or by activity, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are three levels:
+Questions can only be about the periods above. Filters by time of day, such as "at night", by day of the week or by activity, such as "at work", are not supported. Such a question is declined without any tool results: values for the whole period would be for something else, and `tool_calls` are as much a part of the response as the text. In trials the model understood the question, decided to decline it and still requested statistics for the whole period, so instructions alone are not enough. There are two levels:
 
 1. The backend looks for common Russian and English words for such filters and for clock times (`app/services/assistant/filters.py`). If it finds one, the model is not contacted.
 2. Other wordings are normally [not understood](#reading-the-question) and are declined as well. If one is, the model is instructed to request `report_unsupported_filter`. This ends the question: nothing requested with it runs, and tools that ran before are left out of `tool_calls`. The instructions and the descriptions of the tools for a period both say it.
-3. If the model refuses in its own words after `get_statistics` or `get_time_in_range` ran, `tool_calls` leave out every result of which the text repeats no number, including the differences and durations, and the comparisons with it. Repeating only the limits of the **Target Range** does not count. Numbers are found in the same way as for the [check of an answer](#numbers-in-an-answer), so a day does not count. A result with too little data stays, because it has no values. A refusal is recognised by common Russian and English words.
+
+A refusal in the words of the model is no explanation of a result, so it is [rejected](#check-of-the-explanation).
 
 - The backend words the refusal itself, in Russian if the question has Cyrillic letters and otherwise in English. When the model had to word it, it often thought until the deadline. The refusal also refers to a doctor, because a question such as "how much insulin before dinner?" is declined here too.
 - The first level also declines questions in which such a word names a whole period, for example "since Monday", or is not about a period at all, for example "what is a normal fasting glucose?". Greetings such as "good evening" are ignored.
@@ -345,17 +346,52 @@ All periods except `all_data` and those counted back from now (`last_hours`, `la
 - `dates` whose end is before its start ends in the next year.
 - A date that does not exist and a period entirely in the future are never moved. For 29 February without a year the year is chosen first; if it has no such day, it does not exist. The backend explains this in its answer, so the response is a `200`.
 
-### Numbers in an Answer
+### Facts
 
-The backend checks the text before it returns it (`app/services/assistant/numbers.py`), because instructions alone did not stop the model from calculating. In trials with 195 questions, 0 to 5 answers had a number of its own, depending on the wording of the instructions.
+The model gets the results as facts (`app/services/assistant/facts.py`): a reference and what it means, but not the value. In its text it writes the reference, and the backend puts the value there:
 
-- Every glucose value, percentage and number of measurements must be in a tool result of this question, in the question itself, or be the number of measurements in the Data Range. So must any other number with decimals.
-- A length of time with hours or minutes must equal a duration in a tool result, or a length in the question or in the arguments of the period, such as 24 hours for `last_hours` (`app/services/assistant/durations.py`). It is compared as a whole and as it is written, in Russian or English, without converting units. For `51 h 5 min`, "51 час 5 минут" is accepted; "51 час", "2 дня 3 часа 5 минут" and "3065 minutes" are not. "3 hours and 45 minutes" is one length, so it is not accepted because `3 h` and `45 min` are in the result, unless it stands in a list such as "24 h, 3 h and 45 min".
-- Lengths of time are compared only with each other: "10 hours" is not accepted because a limit is 10.0. Lengths in days, weeks, months or years alone are not checked, because they are normally the length of a period.
-- If one is not known, the model gets its answer back with these numbers and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
-- If the second answer has such a number too, or no call is left, the question ends with `502`. Nothing of the rejected answer is returned.
-- Dates, times and other whole numbers without a unit are not checked, except as a difference ("the difference is 2"). A number such as 05.12 without a unit counts as a day.
-- The text is searched for common Russian and English wordings, so an unusual one can be missed, such as a duration whose unit stands before it ("hours in range: 54"). So is a calculated number that equals a given one or is written in words, such as "twice as high". A given number next to the wrong statistic or period is not noticed either.
+> Model: In November (`{p1}`) your average glucose was `{p1_mean}`. That is `{p1_mean_than_p2}` than last week (`{p2}`): then it was `{p2_mean}`.
+>
+> Answer: In November (1–30 November 2026) your average glucose was 7.3 mmol/L. That is 0.4 mmol/L higher than last week (7–13 December 2026): then it was 6.9 mmol/L.
+
+`p1` to `p4` are the periods in the order of the question. An answer has to use every fact it was given:
+
+| Reference | Inserted text | Given |
+|---|---|---|
+| `p1` | The dates with the year, and that the period has not finished if so. For periods counted back from now, by dates or by a year also the name, because it has a number | Always, unless an empty Dataset leaves no dates |
+| `p1_mean`, `p1_in_range_percentage` and so on | The value with its unit. A duration comes with the covered duration: "51 h out of 168 h with data" | For each value of the question |
+| `limits` | The limits of the **Target Range** | With any time in range |
+| `p1_coverage` | The share of the period that the data covers | If **Coverage** is low |
+| `p1_too_few` | The number of measurements, and that they are too few | Instead of the values, if there are fewer than 4 |
+| `p1_mean_than_p2` | The difference with its direction, such as "0.4 mmol/L higher" | For exactly two periods with values. Not for durations and numbers of measurements |
+| `p1_mean_same_as_p2` | That there is no difference | Instead of the one above, if the difference is 0.0 after rounding |
+| `data_range`, `no_data` | The times of the first and the last measurement, or that there are none | If the question asks for the Data Range |
+
+- The first period is always compared with the second. The direction comes from the exact values, also if both are the same after rounding.
+- The values are those in `tool_calls`. Results that nobody asked for, such as the minimum next to the average, are in `tool_calls` only.
+- Numbers, units, dates and durations are worded in Russian or English, like the question.
+
+### Check of the Explanation
+
+The backend checks the text before it returns it (`app/services/assistant/explanations.py`, with the words in `wordings.py`). The rules and why they exist are in [ADR 0005](../adr/0005-model-explains-facts-without-seeing-values.md):
+
+| Rule | Rejected, for example |
+|---|---|
+| `references` | A reference that is unknown, malformed or missing |
+| `numbers` | "In the last 7 days", "half", a unit or a percent sign after a reference |
+| `names` | "The average was `{p1_maximum}`", dates or limits in the place of a value |
+| `periods` | A period or a time that the question does not have, a value after the name of another period, a difference that is not said of the first period compared with the second |
+| `comparisons` | "Higher", "rose", "most of the time", "every", "yes" |
+| `shares` | "`{p1_in_range_percentage}` of the month", "of your measurements" |
+| `claims` | "Because of", "normal", "insulin", "not", a sentence without a reference |
+| `language` | Letters of another script |
+
+- A value is called by the last such word before it in its sentence, by one directly after it, or by the word for the value before, as in "that is". Each word names one value only.
+- Periods in words are found with the vocabulary that reads questions, and with Russian months and weeks in any case. Any other word for a time is rejected.
+- If a rule is broken, the model gets its answer back with what is wrong and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
+- If the second answer breaks a rule too, or no call is left, the question ends with `502`. Nothing of the rejected answer is returned.
+- Formatting such as `**` is left out, because an answer is plain text. So is a unit that repeats the one of the value directly before it, as in "`{p1_in_range_percentage}`%", and the name of a period before its own reference if the dates have the name already: "In the last 7 days (`{p1}`)" becomes "In `{p1}`". The model repeated both even after a correction. Anything that differs from the reference stays and is rejected.
+- `comparisons`, `shares` and `claims` search for known words. An unusual wording can be missed, and a harmless one can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose in every way listed above.
 
 ### Request Flow
 
@@ -363,8 +399,8 @@ The backend checks the text before it returns it (`app/services/assistant/number
 2. A question that names an [unsupported filter](#unsupported-filters) is declined here.
 3. The periods, limits and values are [read from the question](#reading-the-question). If that is not possible or not clear, the backend answers here.
 4. The model receives the messages. It either answers or requests tools.
-5. Requested tools run if they [fit the question](#choice-of-the-model). The model's request, the thinking that led to it and the results are added to the messages, and step 4 repeats.
-6. An answer is returned if a tool ran and after the [check of its numbers](#numbers-in-an-answer). If one of these fails, step 4 repeats, but only once.
+5. Requested tools run if they [fit the question](#choice-of-the-model). The model's request, the thinking that led to it and the [facts](#facts) are added to the messages, and step 4 repeats.
+6. An answer is returned if a tool ran and the [explanation](#check-of-the-explanation) breaks no rule, with the values in place of the references. If one of these fails, step 4 repeats, but only once.
 
 Without its own thinking the model starts anew after every tool. In trials it then often repeated a request whose result it already had, until its calls were used up. The thinking goes only back to the model: `ToolRequests` carries it, and it is neither in the response nor in the logs.
 
@@ -381,18 +417,19 @@ Each database read is its own short transaction, so no connection is held while 
 
 ### Privacy Boundary
 
-- The model receives the question, the periods and limits read from it, the fixed summary if it is general, the current time and time zone, the Data Range, fixed instructions, tool definitions, tool results and, between the calls of one question, its own thinking and an answer that it has to correct.
+- The model receives the question, the fixed summary if it is general, fixed instructions, tool definitions, the meaning of the results and, between the calls of one question, its own thinking and an answer that it has to correct. The meaning includes the direction of a comparison, whether there is too little data, whether **Coverage** is low and whether a period has finished.
+- It receives no value, difference, share, duration, number of measurements or date of a result, and neither the Data Range nor the current time.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.
 - Whoever runs the server at `OLLAMA_BASE_URL` receives all of this. The address is local by default, and proxy settings of the system are ignored.
 - Nothing of this is logged, see [Logging](#logging). Validation errors do not repeat the question, and errors do not include provider details.
-- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing. Only the numbers in an answer are [checked](#numbers-in-an-answer).
+- The instructions also forbid calculations and medical advice. They guide the model but guarantee nothing. What it writes is [checked](#check-of-the-explanation).
 
 ### Errors
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, the model calls are used up without an answer, the model answered without a tool result, or an answer has [numbers of the model's own](#numbers-in-an-answer) and was already corrected once or has no call left for that.
+- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, the model calls are used up without an answer, the model answered without a tool result, or an answer [breaks a rule](#check-of-the-explanation) and was already corrected once or has no call left for that. Nothing of the rejected answer is returned, neither text nor `tool_calls`.
 - `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
 
@@ -408,11 +445,11 @@ The settings are described in the [README](../../README.md#assistant). They are 
 | `Tool finished` | tool name, duration |
 | `Tool requests rejected` | number of rejected requests |
 | `Unsupported filter declined` | nothing else |
-| `Answer rejected` | how many numbers no tool returned, or that there was no tool result |
+| `Answer rejected` | the names of the broken rules and how many messages the model got, or that there was no tool result |
 | `Question answered` | duration |
 | `Question failed` | stage, error type, reason, duration |
 
-- The stage is `connection`, `timeout`, `response parsing`, `limits` (the model calls are used up), `tools` (the model answered without a result) or `numbers` (the answer has numbers of the model's own). The reason is an error class, an HTTP status or a fixed text.
+- The stage is `connection`, `timeout`, `response parsing`, `limits` (the model calls are used up), `tools` (the model answered without a result) or `explanation` (the answer breaks a rule). The reason is an error class, an HTTP status or a fixed text.
 - Questions, answers, thinking, tool arguments, tool results and provider bodies are never logged. Names of unknown tools are not logged either, because the model could have put anything there.
 - Errors of the HTTP client can quote the response. Only their type is kept, and debug messages of `httpcore` are switched off.
 - `app/api/logs.py` sends messages of the application to standard error from level `INFO`, unless whoever starts the API has configured logging.

@@ -1,15 +1,13 @@
-import json
-from collections.abc import Sequence
-from datetime import datetime
-from zoneinfo import ZoneInfo
+"""What the model is told: how to choose the values and how to write about them.
 
-from app.services.analytics.data_range import DataRange
-from app.services.assistant.questions import QuestionScope
-from app.services.assistant.tools import (
-    STATISTICS_TOOL,
-    TIME_IN_RANGE_TOOL,
-    describe_data_range,
-)
+Instructions to a model, not a guarantee: the backend must not rely on them.
+"""
+
+from collections.abc import Sequence
+
+from app.services.assistant.facts import is_named_by_reference, name_by_reference
+from app.services.assistant.periods import Period
+from app.services.assistant.tools import STATISTICS_TOOL, TIME_IN_RANGE_TOOL
 from app.services.assistant.values import (
     QuestionValues,
     RangePart,
@@ -19,76 +17,79 @@ from app.services.assistant.values import (
 
 _SUMMARY_UNIT = RangeUnit.PERCENTAGE
 
-# Instructions to a model, not a guarantee: the backend must not rely on them.
 INSTRUCTIONS = """\
-You answer questions about one dataset of glucose measurements in mmol/L. Always \
-answer in the language of the question, briefly and in plain text.
+You answer questions about one dataset of glucose measurements. You decide what to \
+calculate and explain the results. The backend calculates everything and puts the \
+values into your answer.
 
-Questions can be about whole days, weeks, months, years and dates, about the last \
-hours, days, weeks or months, and about all data. If a question is about only some \
-of the time in such a period, such as nights, clock times, weekends, Mondays or an \
-activity, call report_unsupported_filter and no other tool. Never ask for the whole \
-period instead, even as an addition. The last hours are a whole period, not clock \
-times.
+First, choose the values:
 
-For all other questions:
+- If a question is about only some of the time in a period, such as nights, clock \
+times, weekends, Mondays or an activity, call report_unsupported_filter and no other \
+tool. Never ask for the whole period instead. Whole days, weeks, months, years, dates \
+and the last hours, days, weeks or months are whole periods. Limits after above, \
+below or between are glucose values and not clock times.
+- Otherwise request with the tools exactly what the words of the question ask for: \
+nothing else, and nothing left out. If two tools are needed, request both in one step.
+- The periods and the limits of the target range are already taken from the question. \
+You cannot name others.
 
-- Decide from the words of the question what to calculate, and request exactly that \
-with the tools: nothing the question does not ask for, and nothing left out. If two \
-tools are needed, request both in one step. Never answer without a result, even if \
-the answer seems known already.
-- Give only the values that you requested, although the results have more.
-- Never calculate, add or subtract, and never work out dates yourself. Give \
-numbers and times as the tools return them.
-- The periods and the limits of the target range are already taken from the question \
-and are given below. The tools use exactly these, and you cannot name others. Without \
-a period in the question it is all_data.
-- If there are several periods, one call gives all of them. The later ones have the \
-difference in compared_with. Give the value of each period and this difference as it \
-is. Differences between percentages are in percentage points. There are none between \
-durations: give both durations and the difference between the percentages.
-- A relative difference in percent, the spread between minimum and maximum and other \
-values that no result has are not supported: say so if asked for them, and give the \
-values there are.
-- Give a duration in hours and minutes as it is in the result. Only the words for the \
-units follow the language of the answer. Never convert it: not into days, not into \
-minutes alone, not into a percentage. Give a duration in, below or above the target \
-range always with covered_duration.
-- If asked about the time outside the target range, give below and above separately \
-and do not add them.
-- Always state the period your answer is about, with the year: from first_day to \
-last_day, both included.
-- The last hours, days, weeks or months are counted back from the current time, so \
-they are not whole days. Name them that way, for example: the last 7 days until now.
-- If the note in a result says that the period has not finished yet, say so.
-- Say so when there is no data or not enough data (insufficient_data), or \
-when the data covers only part of the period (low_coverage).
-- Describe the data only. Do not diagnose and do not advise on treatment or \
-doses: refer the user to a doctor."""
+Then, explain the results. You get them as facts, each with a reference such as \
+{p1_mean} and its meaning. You do not see the values. Write the reference where the \
+value belongs, and the backend puts the value with its unit there.
+
+- Write one to six short, natural sentences in plain text. Use every reference that \
+you were given, exactly as it is written.
+- Say directly before each reference what the value is, such as the average or the \
+time in the target range. If the question names a limit of its own, call it the target \
+range as well, such as: the time above the target range ({limits}).
+- If you were given a reference for how much the data covers, add a sentence with it.
+- Write the dates of a period once, in round brackets directly after its name, such \
+as: in November ({p1}). Only these dates and the limits go into brackets, no other \
+reference. If a fact tells you to write its reference instead of the name, do so.
+- If there are two or more periods, name the period before its values, in each \
+sentence. Finish one period before you begin the next.
+- Never write a number, a unit, a date or an amount yourself, neither in digits nor in \
+words, also not in the name of a period.
+- Never compare in your own words, such as higher, lower, more, less, increased or \
+difference, and do not answer with yes or no. Only a reference with than or same in \
+its name compares, and it has the amount and the direction already.
+- A percentage in, below or above the target range is one of the time that has data. \
+Never call it a percentage of the period.
+- Say nothing that is no fact: no reason, guess, judgement, diagnosis or advice, and \
+no sentence without a reference."""
+
+_RUSSIAN_EXAMPLE = (
+    "В октябре ({p1}) средний уровень глюкозы составил {p1_mean}. Это"
+    " {p1_mean_than_p2}, чем вчера ({p2}): вчера средний уровень был {p2_mean}. Время"
+    " в целевом диапазоне ({limits}) вчера составило {p2_in_range_percentage}. Данные"
+    " за вчера охватывают только {p2_coverage} периода."
+)
+_ENGLISH_EXAMPLE = (
+    "In October ({p1}) your average glucose was {p1_mean}. That is {p1_mean_than_p2}"
+    " than yesterday ({p2}): yesterday the average was {p2_mean}. Yesterday the time in"
+    " the target range ({limits}) was {p2_in_range_percentage}. Yesterday the data"
+    " covers only {p2_coverage} of the period."
+)
 
 
 def build_instructions(
-    *,
-    now: datetime,
-    timezone: ZoneInfo,
-    data_range: DataRange,
-    scope: QuestionScope,
-    russian: bool,
+    *, asked: QuestionValues, periods: Sequence[Period], russian: bool
 ) -> str:
-    context = json.dumps(describe_data_range(data_range, timezone))
-    periods = json.dumps(
-        [period.model_dump(exclude_none=True) for period in scope.periods]
+    # The model repeated "the last 7 days" from the question, which has a number.
+    names = "".join(
+        f"Name of a period: call p{number} only"
+        f' "{name_by_reference(number, russian=russian)}" and never as the question'
+        " does, because that has a number.\n"
+        for number, period in enumerate(periods, start=1)
+        if is_named_by_reference(period)
     )
-    limits = scope.target_range
-
     return (
         f"{INSTRUCTIONS}\n\n"
-        f"Current time: {now.astimezone(timezone).isoformat(timespec='seconds')}\n"
-        f"Time zone: {timezone.key}\n"
-        f"Data range: {context}\n"
-        f"Periods of the question: {periods}\n"
-        f"Target range: {limits.lower_bound} to {limits.upper_bound} mmol/L\n"
-        f"Values of the question: {_describe_values(scope.asked)}\n"
+        "Example of an answer to another question:"
+        f" {_RUSSIAN_EXAMPLE if russian else _ENGLISH_EXAMPLE}\n"
+        f"Values of the question: {_describe_values(asked)}\n"
+        f"{names}"
         # Without this the model answered some English questions in Russian or French.
         "Language of the question and of the answer:"
         f" {'Russian' if russian else 'English'}"
@@ -124,14 +125,11 @@ def build_request_for_tools() -> str:
     )
 
 
-def build_correction(own_numbers: Sequence[str]) -> str:
-    """Ask for the answer again, because it has numbers that no tool returned."""
+def build_correction(messages: Sequence[str]) -> str:
+    """Ask for the answer again, because it breaks a rule."""
+    reasons = "\n".join(f"- {message}." for message in messages)
     return (
-        f"No tool returned these numbers: {', '.join(own_numbers)}. Write the whole"
-        " answer to the question again, in the language of the question, with numbers"
-        " only as the tools returned them. Differences between periods are in"
-        " compared_with. Repeat a duration whole and in the same units, and give one"
-        " in, below or above the target range together with covered_duration. If the"
-        " question asks for a value that no result has, say that it is not supported."
-        " Do not mention this correction."
+        f"This answer cannot be used:\n{reasons}\nWrite the whole answer to the"
+        " question again and correct this. Keep every reference that was right. Do not"
+        " mention this correction."
     )

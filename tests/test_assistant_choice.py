@@ -15,6 +15,7 @@ from app.llm.provider import (
 )
 from tests.assistant import (
     DATA_RANGE,
+    EXPLAIN,
     ask,
     create_dataset,
     errors_given,
@@ -33,7 +34,6 @@ MEASUREMENTS = [
     for hour, value in enumerate(values)
 ]
 IN_NOVEMBER = "in November 2025"
-DONE = TextAnswer("Done")
 IN_PERCENTAGE = time_in_range(["in_range"], ["percentage"])
 
 
@@ -48,7 +48,7 @@ async def test_values_of_the_question_are_chosen_by_the_model(
                 statistics("maximum", "mean"),
                 time_in_range(["above_range"], ["percentage", "duration"]),
             ),
-            DONE,
+            EXPLAIN,
         )
     )
 
@@ -168,7 +168,7 @@ async def test_choice_that_does_not_fit_the_question_never_runs(
     right: ToolRequests,
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(chosen, right, DONE))
+    provider = use_provider(ScriptedProvider(chosen, right, EXPLAIN))
 
     response = await ask(client, dataset_id, question=f"{question} {period}?")
 
@@ -188,7 +188,7 @@ async def test_nothing_runs_if_only_one_of_the_requests_fits(
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
         ScriptedProvider(
-            together(statistics("mean"), IN_PERCENTAGE), statistics("mean"), DONE
+            together(statistics("mean"), IN_PERCENTAGE), statistics("mean"), EXPLAIN
         )
     )
 
@@ -238,7 +238,7 @@ async def test_general_question_gets_only_the_fixed_summary(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     for other in others:
-        provider = use_provider(ScriptedProvider(other, summary, DONE))
+        provider = use_provider(ScriptedProvider(other, summary, EXPLAIN))
 
         response = await ask(client, dataset_id, question=question)
 
@@ -315,7 +315,7 @@ async def test_arguments_can_only_name_the_known_values(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
-        ScriptedProvider(ToolRequests((request_,)), statistics("mean"), DONE)
+        ScriptedProvider(ToolRequests((request_,)), statistics("mean"), EXPLAIN)
     )
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")
@@ -333,7 +333,9 @@ async def test_values_can_be_requested_again_but_no_others(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
-        ScriptedProvider(SHORT_SUMMARY, statistics("mean"), statistics("maximum"), DONE)
+        ScriptedProvider(
+            SHORT_SUMMARY, statistics("mean"), statistics("maximum"), EXPLAIN
+        )
     )
 
     response = await ask(
@@ -359,12 +361,12 @@ async def test_text_without_a_result_is_given_back_once(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(CLAIM, statistics("mean"), DONE))
+    provider = use_provider(ScriptedProvider(CLAIM, statistics("mean"), EXPLAIN))
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")
 
     assert response.status_code == 200
-    assert response.json()["answer"] == DONE.text
+    assert "the average was 8.3 mmol/L" in response.json()["answer"]
     assert len(response.json()["tool_calls"]) == 1
     rejected, correction = provider.calls[1][0][-2:]
     assert rejected == CLAIM
@@ -390,7 +392,7 @@ async def test_text_without_a_result_is_never_returned(
     script: list[Any],
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(*script, DONE))
+    provider = use_provider(ScriptedProvider(*script, EXPLAIN))
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")
 
@@ -409,7 +411,7 @@ async def test_only_one_correction_is_given_for_both_kinds_of_wrong_answers(
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
     provider = use_provider(
-        ScriptedProvider(CLAIM, statistics("mean"), TextAnswer("It is 99.9."), DONE)
+        ScriptedProvider(CLAIM, statistics("mean"), TextAnswer("It is 99.9."), EXPLAIN)
     )
 
     response = await ask(client, dataset_id, question=f"My average {IN_NOVEMBER}")

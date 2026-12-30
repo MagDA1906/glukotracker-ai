@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -24,17 +23,17 @@ from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
 from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
 from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
-from app.services.assistant.durations import (
-    find_own_lengths,
-    lengths_in_arguments,
-    lengths_in_result,
-    lengths_in_text,
-)
 from app.services.assistant.errors import (
+    ExplanationError,
     ModelCallsUsedUpError,
     NoResultError,
-    OwnNumbersError,
 )
+from app.services.assistant.explanations import (
+    clean,
+    find_violations,
+    insert_values,
+)
+from app.services.assistant.facts import Run, build_facts, describe_facts
 from app.services.assistant.filters import (
     names_unsupported_filter,
     word_refusal,
@@ -43,11 +42,6 @@ from app.services.assistant.instructions import (
     build_correction,
     build_instructions,
     build_request_for_tools,
-)
-from app.services.assistant.numbers import (
-    find_own_numbers,
-    numbers_in_results,
-    numbers_in_text,
 )
 from app.services.assistant.periods import Interval, PeriodError, compute_interval
 from app.services.assistant.questions import QuestionError, read_question
@@ -70,11 +64,8 @@ from app.services.assistant.tools import (
     ValidRequest,
     describe_arguments,
     describe_data_range,
-    describe_for_model,
     describe_statistics,
     describe_time_in_range,
-    join_for_model,
-    leave_out_refused,
     reports_unsupported_filter,
     validate_requests,
 )
@@ -175,19 +166,18 @@ class AssistantService:
                 answer=word_question_error(error, question), tool_calls=[]
             )
 
+        russian = is_russian(question)
         messages: list[Message] = [
             SystemMessage(
                 build_instructions(
-                    now=now,
-                    timezone=timezone,
-                    data_range=data_range,
-                    scope=scope,
-                    russian=is_russian(question),
+                    asked=scope.asked, periods=scope.periods, russian=russian
                 )
             ),
             UserMessage(question),
         ]
         tool_calls: list[ToolCall] = []
+        # The same results, with the requests that they are for.
+        runs: list[Run] = []
         # Filled by the tools that run.
         earlier: list[PeriodResult] = []
         corrected = False
@@ -202,18 +192,27 @@ class AssistantService:
                     logger.warning("Answer rejected: no tool result")
                     rejection = NoResultError("no tool ran")
                     correction = build_request_for_tools()
-                elif own_numbers := _find_own_numbers_and_lengths(
-                    reply.text, question, data_range, tool_calls
-                ):
-                    # Without the numbers: they are health data, even if wrong.
-                    logger.warning("Answer rejected: numbers=%d", len(own_numbers))
-                    rejection = OwnNumbersError("numbers that no tool returned")
-                    correction = build_correction(own_numbers)
                 else:
-                    return AssistantAnswer(
-                        answer=reply.text,
-                        tool_calls=leave_out_refused(reply.text, tool_calls),
+                    facts = build_facts(runs, periods=scope.periods, russian=russian)
+                    text = clean(
+                        reply.text, facts, periods=scope.periods, russian=russian
                     )
+                    violations = find_violations(
+                        text, facts, periods=scope.periods, russian=russian
+                    )
+                    if not violations:
+                        return AssistantAnswer(
+                            answer=insert_values(text, facts), tool_calls=tool_calls
+                        )
+
+                    # Without the text: it can have words of the question.
+                    logger.warning(
+                        "Answer rejected: rules=%s count=%d",
+                        violations.names,
+                        len(violations.messages),
+                    )
+                    rejection = ExplanationError(f"broken rules: {violations.names}")
+                    correction = build_correction(violations.messages)
 
                 if corrected or call == MAX_MODEL_CALLS:
                     raise rejection
@@ -250,9 +249,9 @@ class AssistantService:
                 )
                 continue
 
-            for request, runs in zip(reply.requests, valid_requests, strict=True):
-                results = []
-                for run in runs:
+            for request, wanted in zip(reply.requests, valid_requests, strict=True):
+                own_runs: list[Run] = []
+                for run in wanted:
                     started = time.monotonic()
                     tool_call = await self._run(
                         run,
@@ -267,15 +266,16 @@ class AssistantService:
                         time.monotonic() - started,
                     )
                     tool_calls.append(tool_call)
-                    results.append(
-                        describe_for_model(
-                            tool_call.result,
-                            unfinished=not isinstance(run, DataRangeRequest)
-                            and run.requested.unfinished,
-                        )
-                    )
+                    own_runs.append((run, tool_call.result))
+
+                runs += own_runs
+                # The model gets the meaning of the results, never a value.
+                facts = build_facts(own_runs, periods=scope.periods, russian=russian)
                 messages.append(
-                    ToolResultMessage(request.name, json.dumps(join_for_model(results)))
+                    ToolResultMessage(
+                        request.name,
+                        json.dumps(describe_facts(facts), ensure_ascii=False),
+                    )
                 )
 
         raise ModelCallsUsedUpError("no model calls left")
@@ -391,17 +391,3 @@ class AssistantService:
             return await self.analytics.get_data_range(
                 dataset_id=dataset_id, user_id=user_id
             )
-
-
-def _find_own_numbers_and_lengths(
-    answer: str, question: str, data_range: DataRange, tool_calls: Sequence[ToolCall]
-) -> list[str]:
-    """Return what the answer states although the backend did not give it."""
-    numbers = numbers_in_text(question) | numbers_in_results(
-        [data_range.measurement_count, *(call.result for call in tool_calls)]
-    )
-    lengths = lengths_in_text(question).union(
-        *(lengths_in_result(call.result) for call in tool_calls),
-        *(lengths_in_arguments(call.arguments) for call in tool_calls),
-    )
-    return find_own_numbers(answer, numbers) + find_own_lengths(answer, lengths)

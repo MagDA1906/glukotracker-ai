@@ -1,7 +1,7 @@
-"""The tools the model may request, their results and the form in which it sees them."""
+"""The tools the model may request, and the results that the client gets."""
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
@@ -22,8 +22,6 @@ from app.services.analytics.time_in_range import (
     TimeInRangeStatistics,
     compare_time_in_range,
 )
-from app.services.assistant.durations import format_duration
-from app.services.assistant.filters import refuses_without_numbers
 from app.services.assistant.periods import Interval, Period
 from app.services.assistant.values import RangePart, RangeUnit, Statistic, Values
 
@@ -31,33 +29,6 @@ from app.services.assistant.values import RangePart, RangeUnit, Statistic, Value
 MIN_MEASUREMENTS = 4
 # Percent of the period. With less Coverage the answer has to mention it.
 LOW_COVERAGE = 70
-
-# Next to the values, because the model did not recall the same rule from the
-# instructions when it was asked for a percentage.
-VALUES_NOTE = (
-    "Repeat these numbers as they are and never calculate another one from them. Only"
-    " if the question asks for one, such as a relative difference in percent or the"
-    " spread between minimum and maximum, say that it is not supported."
-)
-# Only next to differences: the unit of mean, minimum and maximum is clear.
-PERCENTAGE_POINTS_NOTE = (
-    "The differences in compared_with are in percentage points. There are none between"
-    " durations: if asked for one, give both durations and the difference between the"
-    " percentages, and do not subtract."
-)
-TIME_IN_RANGE_NOTE = (
-    "Repeat these numbers as they are and never calculate another one from them. In"
-    " particular, do not add below and above, and do not convert between percentages"
-    " and durations or between hours and days. The durations count only the time"
-    " covered by data: whenever you give one in, below or above the target range, give"
-    " covered_duration as well."
-)
-LOW_COVERAGE_NOTE = (
-    "The data covers only part of the period: say so in the answer, with"
-    " coverage_percentage and covered_duration."
-)
-# The model often did not mention it when it had to compare last_day with today.
-UNFINISHED_NOTE = "This period has not finished yet: say so in the answer."
 
 _WHOLE_PERIODS_ONLY = (
     " Never call it if the question is about only some of the time in a period:"
@@ -68,8 +39,7 @@ _WHOLE_PERIODS_ONLY = (
 _NO_ARGUMENTS = {"type": "object", "properties": {}, "additionalProperties": False}
 _PERIODS_OF_THE_QUESTION = (
     " The periods are already taken from the question and are no argument, and the"
-    " result has every one of them. first_day and last_day are the days of a period,"
-    " both included."
+    " result has every one of them. If there are two, it compares them as well."
 )
 _PARTS_NOTE = " Parts of the time come from get_time_in_range."
 _ONLY_ASKED_FOR = "Exactly those that the question asks for, no others."
@@ -123,10 +93,7 @@ STATISTICS_TOOL = ToolDefinition(
     description=(
         "Get the mean, minimum and maximum glucose in mmol/L and the number of"
         " measurements."
-        f"{_PERIODS_OF_THE_QUESTION}"
-        " If there are several, compared_with has the differences from the periods"
-        " before, already calculated. higher_in is the period with the higher value."
-        f"{_WHOLE_PERIODS_ONLY}"
+        f"{_PERIODS_OF_THE_QUESTION}{_WHOLE_PERIODS_ONLY}"
     ),
     parameters=_describe_parameters(
         values=(
@@ -143,15 +110,7 @@ TIME_IN_RANGE_TOOL = ToolDefinition(
         "Get how long glucose was in, below and above the target range, in percent and"
         " in hours and minutes."
         f"{_PERIODS_OF_THE_QUESTION}"
-        " So are the limits of the target range, and those are no argument either. The"
-        " percentages are shares of"
-        " covered_duration, the time covered by data. coverage_percentage is its share"
-        " of the period."
-        " There is no value for the time outside the target range: give below and"
-        " above separately."
-        " If there are several periods, compared_with has the differences between the"
-        " percentages from the periods before, already calculated in percentage points."
-        " higher_in is the period with the higher percentage."
+        " So are the limits of the target range, and those are no argument either."
         f"{_WHOLE_PERIODS_ONLY}"
     ),
     parameters=_describe_parameters(
@@ -425,8 +384,7 @@ def describe_statistics(
 ) -> dict[str, Any]:
     """Give the values with the period they are for, or without them if too few.
 
-    The differences from the earlier periods come with them, because the model
-    calculates them itself if it has only the values, even when told not to.
+    The differences from the earlier periods come with them.
     """
     statistics = current.statistics
     period = _describe_period(current.interval, timezone)
@@ -568,111 +526,13 @@ def _describe_compared(
     first_period: dict[str, str | None],
     second_period: dict[str, str | None],
 ) -> dict[str, Any]:
-    """Name the period with the higher value instead of giving a sign or a direction.
-
-    The model took "lower" for the direction of the other period, saw that it
-    contradicted the values, and subtracted them itself.
-    """
+    """Name the period with the higher value, which no sign can be misread for."""
     difference = _round(values.difference)
     higher_in = first_period if values.first > values.second else second_period
     return {
         "difference": difference,
         # The values alone do not tell it: both can be the same after rounding.
         "higher_in": higher_in if difference else None,
-    }
-
-
-def leave_out_refused(answer: str, tool_calls: Sequence[ToolCall]) -> list[ToolCall]:
-    """Leave out results that a refusal does not use, and comparisons with them."""
-
-    def key(call: ToolCall, period: dict[str, Any]) -> tuple[Any, ...]:
-        return call.name, period["start"], period["end"]
-
-    period_tools = (STATISTICS_TOOL.name, TIME_IN_RANGE_TOOL.name)
-    calls = [call for call in tool_calls if call.name in period_tools]
-    refused = set()
-    for call in calls:
-        own_key = key(call, call.result)
-        comparisons = [
-            comparison
-            for other in calls
-            for comparison in other.result.get("compared_with", [])
-            if own_key in (key(other, other.result), key(other, comparison))
-        ]
-        if refuses_without_numbers(answer, call.result, comparisons):
-            refused.add(own_key)
-
-    kept = []
-    for call in tool_calls:
-        if call.name in period_tools:
-            if key(call, call.result) in refused:
-                continue
-
-            result = dict(call.result)
-            comparisons = [
-                comparison
-                for comparison in result.pop("compared_with", [])
-                if key(call, comparison) not in refused
-            ]
-            if comparisons:
-                result["compared_with"] = comparisons
-            call = replace(call, result=result)
-
-        kept.append(call)
-
-    return kept
-
-
-def describe_for_model(
-    result: dict[str, Any], *, unfinished: bool = False
-) -> dict[str, Any]:
-    """Leave out the bounds of periods, and add what the model must not forget.
-
-    first_day and last_day replace the bounds. The model took the day of end, which
-    is not included, for the last one, even when it was told not to.
-
-    The bounds stay in a comparison of periods with the same days, such as the last
-    3 and the last 12 hours, because nothing else tells these apart.
-    """
-    described = _leave_out_bounds(result)
-    if "compared_with" in described:
-        periods = [_days_of(period) for period in (result, *result["compared_with"])]
-        described["compared_with"] = [
-            comparison
-            if periods.count(_days_of(comparison)) > 1
-            else _leave_out_bounds(comparison)
-            for comparison in result["compared_with"]
-        ]
-    notes = [UNFINISHED_NOTE] if unfinished else []
-    if "mean" in described:
-        notes.append(VALUES_NOTE)
-    if "in_range_percentage" in described:
-        notes.append(TIME_IN_RANGE_NOTE)
-        if "compared_with" in described:
-            notes.append(PERCENTAGE_POINTS_NOTE)
-    if described.get("low_coverage"):
-        notes.append(LOW_COVERAGE_NOTE)
-    if notes:
-        described["note"] = " ".join(notes)
-
-    return described
-
-
-def join_for_model(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Give the results of one request, one for each period of the question."""
-    return results[0] if len(results) == 1 else {"periods": list(results)}
-
-
-def _days_of(period: dict[str, Any]) -> tuple[str | None, str | None]:
-    return period["first_day"], period["last_day"]
-
-
-def _leave_out_bounds(period: dict[str, Any]) -> dict[str, Any]:
-    """Leave them out of the periods in higher_in as well."""
-    return {
-        name: _leave_out_bounds(value) if isinstance(value, dict) else value
-        for name, value in period.items()
-        if name not in ("start", "end")
     }
 
 
@@ -725,13 +585,24 @@ def _describe_days(
     }
 
 
+def format_duration(duration: timedelta) -> str:
+    """Give whole minutes, half a minute rounded up, in hours and minutes."""
+    minutes = (duration + timedelta(seconds=30)) // timedelta(minutes=1)
+    hours, minutes = divmod(minutes, 60)
+    parts = [f"{hours} h"] if hours else []
+    if minutes or not hours:
+        parts.append(f"{minutes} min")
+
+    return " ".join(parts)
+
+
 def _round(value: Decimal) -> float:
-    """Round to one decimal, so that the model does not have to."""
+    """Round to one decimal, as in the answer."""
     return float(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 def _describe_moment(moment: datetime | None, timezone: ZoneInfo) -> str | None:
-    """Give the time in the User's time zone, so that the model converts nothing."""
+    """Give the time in the User's time zone."""
     if moment is None:
         return None
 
