@@ -7,7 +7,7 @@ every one that is found belongs in the tests.
 
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
@@ -24,6 +24,7 @@ from app.services.assistant.periods import Period
 from app.services.assistant.text import CYRILLIC, fold
 from app.services.assistant.values import RangePart, RangeUnit, Statistic
 from app.services.assistant.wordings import (
+    ADDS_NOTHING,
     AFTER_VALUE,
     ALL_THE_TIME,
     AMOUNTS,
@@ -32,6 +33,7 @@ from app.services.assistant.wordings import (
     BEFORE_PERIOD,
     CALLED_LIMITS,
     CLAIMS,
+    CLAUSE,
     COMPARED_NEXT,
     CONTINUES,
     COVERED_PERIOD,
@@ -607,7 +609,7 @@ class _Check:
 
     # 7. The answer describes the facts and nothing else.
     def _check_claims(self) -> None:
-        text = self._without_labels()
+        text = without_labels = self._without_labels()
         for start, end in self.sentences:
             if self._only_denies((start, end)):
                 # "Because there are too few measurements" is the fact itself.
@@ -627,8 +629,22 @@ class _Check:
                     Rule.CLAIMS,
                     "Every sentence needs a reference: leave out the others",
                 )
+            for added in self._find_additions(without_labels, start, end):
+                self._add(Rule.CLAIMS, f'Leave out "{added}": it states no fact')
             if NEGATIONS.search(sentence) and not self._only_denies((start, end)):
                 self._add(Rule.CLAIMS, "Do not say what is not so")
+
+    def _find_additions(self, words: str, start: int, end: int) -> Iterator[str]:
+        """Find the parts of a sentence that have words of their own but no value."""
+        # What cannot be calculated from too few measurements can be named.
+        if self._only_denies((start, end)):
+            return
+        for part in CLAUSE.finditer(self.text, start, end):
+            references = [use.end for use in self.uses if part.start() <= use.start]
+            after = max((e for e in references if e <= part.end()), default=None)
+            position = part.start() if after is None else after
+            if not ADDS_NOTHING.fullmatch(words, position, part.end()):
+                yield self.own_words[position : part.end()].strip(PUNCTUATION)
 
     def _only_denies(self, sentence: tuple[int, int]) -> bool:
         """Tell whether it only says that there are too few measurements or none."""

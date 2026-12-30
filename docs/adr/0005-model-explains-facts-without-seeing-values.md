@@ -12,7 +12,7 @@ An answer is returned only if all of these hold. Otherwise the model corrects it
 4. Every period named in words is one of the question, and each value stands after its own.
 5. The model states no difference, direction or amount itself.
 6. A percentage of the covered time is not called one of the period.
-7. There is no reason, evaluation, diagnosis or advice, and no sentence without a reference.
+7. There is no reason, evaluation, diagnosis or advice, and no sentence or addition without a reference.
 8. The answer is in the language of the question.
 
 ## Considered Options
