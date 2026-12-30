@@ -33,10 +33,10 @@ from app.llm.provider import (
 from tests.assistant import (
     DATA_RANGE,
     DATASETS,
-    EXPLAIN,
     ask,
     create_dataset,
     errors_given,
+    explain,
     facts_given,
     measured,
     statistics,
@@ -100,7 +100,7 @@ async def test_empty_dataset_has_a_data_range_without_times(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(DATA_RANGE, explain))
 
     response = await ask(client, dataset_id)
 
@@ -121,7 +121,7 @@ async def test_time_that_does_not_exist_in_the_time_zone_is_given_in_utc(
     dataset_id = await create_dataset(
         client, [{"measured_at": "0001-01-01T00:00:00Z", "value": "5.40"}]
     )
-    use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
+    use_provider(ScriptedProvider(DATA_RANGE, explain))
 
     response = await ask(client, dataset_id, timezone="America/New_York")
 
@@ -151,7 +151,7 @@ async def test_model_receives_the_question_and_the_meaning_of_results(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, MEASUREMENTS)
-    provider = use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(DATA_RANGE, explain))
 
     response = await ask(
         client,
@@ -206,7 +206,7 @@ async def test_statistics_of_all_data(client: AsyncClient, use_provider: UseProv
         client,
         [*MEASUREMENTS, {"measured_at": "2026-11-20T12:00:00Z", "value": "6.25"}],
     )
-    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    provider = use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(
         client, dataset_id, question="My average", timezone="Asia/Tokyo"
@@ -250,7 +250,7 @@ async def test_half_is_rounded_up(client: AsyncClient, use_provider: UseProvider
     dataset_id = await create_dataset(
         client, measured(*zip(moments, values, strict=True))
     )
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(client, dataset_id, question="My average")
 
@@ -271,7 +271,7 @@ async def test_two_periods_are_compared_at_the_same_now(
     older = (now - timedelta(hours=25), "15.00")
     dataset_id = await create_dataset(client, measured(older, *recent))
     day, week = {"period": "last_hours", "n": 24}, {"period": "last_days", "n": 7}
-    use_provider(ScriptedProvider(STATISTICS, STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, STATISTICS, explain))
 
     response = await ask(
         client,
@@ -330,7 +330,7 @@ async def test_backend_calculates_the_difference_between_periods(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    provider = use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(
         client,
@@ -380,7 +380,7 @@ async def test_each_period_is_compared_once_with_every_earlier_one(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(
         client,
@@ -424,7 +424,7 @@ async def test_higher_period_is_named_even_if_the_rounded_values_are_equal(
     dataset_id = await create_dataset(
         client, measured(*zip(moments, ["8.34"] * 4 + ["8.25"] * 4, strict=True))
     )
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(client, dataset_id, question=compare("October", "November"))
 
@@ -449,7 +449,7 @@ async def test_withheld_values_are_not_revealed_by_a_difference(
     client: AsyncClient, use_provider: UseProvider, months: tuple[str, str]
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER[:3]))
-    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    provider = use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(client, dataset_id, question=compare(*months))
 
@@ -468,7 +468,7 @@ async def test_too_few_measurements_give_no_values(
     # Neither of these lifts the count to 4.
     outside = [(now - timedelta(hours=25), "5.55"), (now + timedelta(hours=1), "5.55")]
     dataset_id = await create_dataset(client, measured(*inside, *outside))
-    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    provider = use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(client, dataset_id, question="My average in the last 1 day")
 
@@ -486,7 +486,7 @@ async def test_all_data_of_an_empty_dataset_is_insufficient(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(client, dataset_id, question="My average")
 
@@ -545,7 +545,7 @@ async def test_model_cannot_choose_a_period(
     dataset_id = await create_dataset(client, FOUR_MEASUREMENTS)
     [request] = valid.requests
     invalid = ToolRequest(request.name, request.arguments | arguments)
-    provider = use_provider(ScriptedProvider(ToolRequests((invalid,)), valid, EXPLAIN))
+    provider = use_provider(ScriptedProvider(ToolRequests((invalid,)), valid, explain))
 
     response = await ask(client, dataset_id, question=f"{asked} с начала месяца?")
 
@@ -565,27 +565,33 @@ async def test_model_cannot_choose_a_period(
     ("question", "choice"),
     [
         (
-            "Compare my average, minimum and maximum",
+            "Compare my average, minimum and maximum in October 2025 and November 2025",
             statistics("mean", "minimum", "maximum"),
         ),
         (
-            "Compare my time above 8.5 in hours and in percent",
+            "Compare my time above 8.5 in hours and in percent in October 2025 and"
+            " November 2025",
             time_in_range(["above_range"], ["percentage", "duration"]),
         ),
+        (
+            "How many measurements do I have in October 2025?",
+            statistics("measurement_count"),
+        ),
+        # No measurements at all in one of them.
+        ("My average in September 2025 and October 2025", statistics("mean")),
+        ("What period does my data cover?", DATA_RANGE),
     ],
-    ids=["statistics", "time in range"],
+    ids=["statistics", "time in range", "count", "too few", "data range"],
 )
 async def test_model_never_sees_a_value_a_date_or_a_limit(
     client: AsyncClient, use_provider: UseProvider, question: str, choice: ToolRequests
 ):
     dataset_id = await create_dataset(client, measured(*OCTOBER, *NOVEMBER))
     provider = use_provider(
-        ScriptedProvider(choice, TextAnswer("It is good."), EXPLAIN)
+        ScriptedProvider(choice, TextAnswer("It is good."), explain)
     )
 
-    response = await ask(
-        client, dataset_id, question=f"{question} in October 2025 and November 2025"
-    )
+    response = await ask(client, dataset_id, question=question)
 
     assert response.status_code == 200
     instructions, _, *exchange = provider.calls[-1][0]
@@ -756,7 +762,7 @@ async def test_calendar_period_follows_the_time_zone_of_the_request(
             {"measured_at": "2025-10-31T23:00:00Z", "value": "15.00"},
         ],
     )
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(
         client, dataset_id, question=question, timezone="Europe/Berlin"
@@ -800,7 +806,7 @@ async def test_unfinished_period_ends_now_and_the_answer_says_so(
     client: AsyncClient, use_provider: UseProvider, question: str, unfinished: bool
 ):
     dataset_id = await create_dataset(client)
-    provider = use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    provider = use_provider(ScriptedProvider(STATISTICS, explain))
     before = datetime.now(UTC)
 
     response = await ask(client, dataset_id, question=question, timezone="Asia/Tokyo")
@@ -920,7 +926,7 @@ async def test_answer_has_the_days_that_the_period_includes(
 ):
     use_now(now)
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(
         client, dataset_id, question=f"My average {period}", timezone=timezone
@@ -1056,7 +1062,7 @@ async def test_year_that_was_not_named_is_not_in_the_arguments(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(STATISTICS, EXPLAIN))
+    use_provider(ScriptedProvider(STATISTICS, explain))
 
     response = await ask(client, dataset_id, question="My average in January")
 
@@ -1093,7 +1099,7 @@ async def test_model_receives_no_identifiers_names_or_glucose_values(
     connection: AsyncConnection, use_provider: UseProvider
 ):
     user_id = await insert_user(connection)
-    provider = use_provider(ScriptedProvider(together(DATA_RANGE, STATISTICS), EXPLAIN))
+    provider = use_provider(ScriptedProvider(together(DATA_RANGE, STATISTICS), explain))
     async with api_client(user_id) as client:
         dataset_id = await create_dataset(client, MEASUREMENTS, name="Ada's sensor")
         question = "My average, and what period does my data cover?"
@@ -1217,7 +1223,7 @@ async def test_fourth_model_call_can_still_answer(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(*[DATA_RANGE] * 3, EXPLAIN))
+    use_provider(ScriptedProvider(*[DATA_RANGE] * 3, explain))
 
     response = await ask(client, dataset_id)
 
@@ -1257,7 +1263,7 @@ async def test_model_can_correct_invalid_requests(
     dataset_id = await create_dataset(client)
     valid = DATA_RANGE.requests[0]
     requests = ToolRequests((valid, invalid))
-    provider = use_provider(ScriptedProvider(requests, DATA_RANGE, EXPLAIN))
+    provider = use_provider(ScriptedProvider(requests, DATA_RANGE, explain))
 
     response = await ask(client, dataset_id)
 
@@ -1278,7 +1284,7 @@ def data_ranges(size: int) -> ToolRequests:
 @pytest.mark.anyio
 async def test_eight_tools_can_run(client: AsyncClient, use_provider: UseProvider):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(data_ranges(5), data_ranges(3), EXPLAIN))
+    use_provider(ScriptedProvider(data_ranges(5), data_ranges(3), explain))
 
     response = await ask(client, dataset_id)
 
@@ -1303,7 +1309,7 @@ async def test_requests_over_the_allowance_do_not_run(
     # Without any result there would be no answer.
     after = [] if ran else [DATA_RANGE]
     provider = use_provider(
-        ScriptedProvider(*before, data_ranges(rejected), *after, EXPLAIN)
+        ScriptedProvider(*before, data_ranges(rejected), *after, explain)
     )
 
     response = await ask(client, dataset_id)
@@ -1322,7 +1328,7 @@ async def test_every_period_uses_the_allowance(
 ):
     dataset_id = await create_dataset(client)
     provider = use_provider(
-        ScriptedProvider(ToolRequests(STATISTICS.requests * 2), STATISTICS, EXPLAIN)
+        ScriptedProvider(ToolRequests(STATISTICS.requests * 2), STATISTICS, explain)
     )
 
     response = await ask(
@@ -1341,7 +1347,7 @@ async def test_rejected_requests_use_no_tool_allowance(
     client: AsyncClient, use_provider: UseProvider
 ):
     dataset_id = await create_dataset(client)
-    use_provider(ScriptedProvider(data_ranges(9), data_ranges(8), EXPLAIN))
+    use_provider(ScriptedProvider(data_ranges(9), data_ranges(8), explain))
 
     response = await ask(client, dataset_id)
 
@@ -1458,7 +1464,7 @@ async def test_no_transaction_is_open_while_the_model_works(
         # Every transaction of a request is a savepoint on the test connection.
         open_transactions.append(connection.in_nested_transaction())
 
-    use_provider(ScriptedProvider(DATA_RANGE, EXPLAIN, on_call=look))
+    use_provider(ScriptedProvider(DATA_RANGE, explain, on_call=look))
 
     assert (await ask(client, dataset_id)).status_code == 200
     assert open_transactions == [False, False]

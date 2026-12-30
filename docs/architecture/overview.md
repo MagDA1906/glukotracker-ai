@@ -358,10 +358,10 @@ The model gets the results as facts (`app/services/assistant/facts.py`): a refer
 
 | Reference | Inserted text | Given |
 |---|---|---|
-| `p1` | The dates with the year, and that the period has not finished if so. For periods counted back from now, by dates or by a year also the name, because it has a number | Always, unless an empty Dataset leaves no dates |
+| `p1` | The dates with the year, and that the period has not finished if so. For periods counted back from now also the name, because it has a number | Always, unless an empty Dataset leaves no dates |
 | `p1_mean`, `p1_in_range_percentage` and so on | The value with its unit. A duration comes with the covered duration: "51 h out of 168 h with data" | For each value of the question |
-| `limits` | The limits of the **Target Range** | With any time in range |
-| `p1_coverage` | The share of the period that the data covers | If **Coverage** is low |
+| `limits` | The limits of the **Target Range** | With any time in range that is a value |
+| `p1_coverage` | The share of the period that the data covers | With a time in range, if **Coverage** is low |
 | `p1_too_few` | The number of measurements, and that they are too few | Instead of the values, if there are fewer than 4 |
 | `p1_mean_than_p2` | The difference with its direction, such as "0.4 mmol/L higher" | For exactly two periods with values. Not for durations and numbers of measurements |
 | `p1_mean_same_as_p2` | That there is no difference | Instead of the one above, if the difference is 0.0 after rounding |
@@ -379,19 +379,19 @@ The backend checks the text before it returns it (`app/services/assistant/explan
 |---|---|
 | `references` | A reference that is unknown, malformed or missing |
 | `numbers` | "In the last 7 days", "half", a unit or a percent sign after a reference |
-| `names` | "The average was `{p1_maximum}`", dates or limits in the place of a value |
-| `periods` | A period or a time that the question does not have, a value after the name of another period, a difference that is not said of the first period compared with the second |
+| `names` | "The average was `{p1_maximum}`", dates or limits in the place of a value, a name without a value as in "the average was `{p1_mean}`, above the target range" |
+| `periods` | A period or a time that the question does not have, a value after the name of another period, "before November", a difference that is not said of the first period compared with the second |
 | `comparisons` | "Higher", "rose", "most of the time", "every", "yes" |
 | `shares` | "`{p1_in_range_percentage}` of the month", "of your measurements" |
 | `claims` | "Because of", "normal", "insulin", "not", a sentence without a reference |
-| `language` | Letters of another script |
+| `language` | Letters of another script, or common words of other languages with Latin letters |
 
-- A value is called by the last such word before it in its sentence, by one directly after it, or by the word for the value before, as in "that is". Each word names one value only.
-- Periods in words are found with the vocabulary that reads questions, and with Russian months and weeks in any case. Any other word for a time is rejected.
+- A value is called by the last such word before it in its sentence, by one directly after it, or by the word for the value before, as in "that is". Each word names one value only, and each such word has to have its value. Only what cannot be calculated from too few measurements can be named without one.
+- Periods in words are found with the vocabulary that reads questions, and with Russian months and weeks in any case. Other known words for a time are rejected.
 - If a rule is broken, the model gets its answer back with what is wrong and is asked once to write it again. This uses one of the 4 model calls and the same deadline.
 - If the second answer breaks a rule too, or no call is left, the question ends with `502`. Nothing of the rejected answer is returned.
-- Formatting such as `**` is left out, because an answer is plain text. So is a unit that repeats the one of the value directly before it, as in "`{p1_in_range_percentage}`%", and the name of a period before its own reference if the dates have the name already: "In the last 7 days (`{p1}`)" becomes "In `{p1}`". The model repeated both even after a correction. Anything that differs from the reference stays and is rejected.
-- `comparisons`, `shares` and `claims` search for known words. An unusual wording can be missed, and a harmless one can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose in every way listed above.
+- Formatting such as `**` is left out, because an answer is plain text. This happens before the check (`cleaning.py`). So is a unit that repeats the one of the value directly before it, as in "`{p1_in_range_percentage}`%", and the name of a period before its own reference if the dates have the name already: "In the last 7 days (`{p1}`)" becomes "In `{p1}`". Nothing inside braces is changed. The model repeated both even after a correction. Anything that differs from the reference stays and is rejected.
+- Only references, digits and the inserted values are checked exactly. Everything else depends on known words: an unusual wording can be missed, and a harmless one can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose.
 
 ### Request Flow
 
@@ -417,7 +417,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 ### Privacy Boundary
 
-- The model receives the question, the fixed summary if it is general, fixed instructions, tool definitions, the meaning of the results and, between the calls of one question, its own thinking and an answer that it has to correct. The meaning includes the direction of a comparison, whether there is too little data, whether **Coverage** is low and whether a period has finished.
+- The model receives the question, the fixed summary if it is general, fixed instructions, tool definitions, the meaning of the results and, between the calls of one question, its own thinking and an answer that it has to correct. The meaning includes the direction of a comparison, whether there is too little data or none, whether **Coverage** is low and whether a period has finished.
 - It receives no value, difference, share, duration, number of measurements or date of a result, and neither the Data Range nor the current time.
 - The backend never gives it individual measurements as such, or identifiers or names of Users and Datasets. `dataset_id` and `user_id` are not tool parameters.
 - The question is passed on as written. Names and identifiers that the User types into it do reach the model.

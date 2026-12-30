@@ -27,6 +27,7 @@ from app.services.assistant.tools import (
     ValidRequest,
 )
 from app.services.assistant.values import RangePart, RangeUnit, Statistic
+from app.services.assistant.vocabulary import ENGLISH_MONTHS, RUSSIAN_MONTHS_OF_DATES
 
 type Measure = Statistic | RangePart
 
@@ -64,18 +65,12 @@ type Facts = Mapping[str, Fact]
 # What ran, with the result that the client gets.
 type Run = tuple[ValidRequest, Mapping[str, Any]]
 
-_RUSSIAN_MONTHS = (
-    "января февраля марта апреля мая июня июля августа сентября октября ноября декабря"
-).split()
-_ENGLISH_MONTHS = (
-    "January February March April May June July August September October November"
-    " December"
-).split()
-_MEANINGS: dict[Measure, str] = {
+# For the model, in facts and in corrections.
+MEANINGS: dict[Measure, str] = {
     Statistic.MEAN: "the average glucose",
     Statistic.MINIMUM: "the minimum glucose",
     Statistic.MAXIMUM: "the maximum glucose",
-    Statistic.MEASUREMENT_COUNT: "the number of measurements, with the word for them",
+    Statistic.MEASUREMENT_COUNT: "the number of measurements",
     RangePart.IN_RANGE: "the time in the target range",
     RangePart.BELOW_RANGE: "the time below the target range",
     RangePart.ABOVE_RANGE: "the time above the target range",
@@ -153,7 +148,12 @@ def _of_period(
             yield Fact(
                 f"p{number}_{value}",
                 FactKind.VALUE,
-                f"{_MEANINGS[value]} in {name}",
+                f"{MEANINGS[value]} in {name}"
+                + (
+                    ". It has the word for them already"
+                    if value is Statistic.MEASUREMENT_COUNT
+                    else ""
+                ),
                 wording.statistic(value, result[value]),
                 period=number,
                 measure=value,
@@ -173,7 +173,7 @@ def _of_period(
             yield Fact(
                 f"p{number}_{part}_{unit}",
                 FactKind.VALUE,
-                f"{_MEANINGS[part]} in {name}, "
+                f"{MEANINGS[part]} in {name}, "
                 + (
                     "as a percentage of the time that has data"
                     if is_share
@@ -239,7 +239,7 @@ def _differences(
                 yield Fact(
                     reference,
                     FactKind.DIFFERENCE,
-                    f"{_MEANINGS[measure]} in {first} is {direction}"
+                    f"{MEANINGS[measure]} in {first} is {direction}"
                     f" {'than' if difference else 'as'} in {second}. It has the amount"
                     " and the word for the direction already, so write only"
                     f' "{than}" and the name of {second} after it',
@@ -305,7 +305,7 @@ def _mean_period(period: Period, number: int, unfinished: bool, russian: bool) -
     if is_named_by_reference(period):
         example = name_by_reference(number, russian=russian)
         return (
-            f"{_name_for_model(period)}, with its name and its exact dates. Write it"
+            f"{_name_for_model(period)}, with everything that names it. Write it"
             f' instead of the name of the period: "{example}"{unfinished_too}'
         )
 
@@ -322,7 +322,7 @@ def _name_for_model(period: Period) -> str:
         case AllData():
             return "all data"
         case Month(month=month):
-            return _ENGLISH_MONTHS[month - 1]
+            return ENGLISH_MONTHS[month - 1]
         case CurrentOrPrevious(period=name):
             return name.replace("_", " ")
         case LastHours() | LastDays() | LastWeeks() | LastMonths():
@@ -430,7 +430,7 @@ class _Wording:
         )
 
     def _day(self, day: date, *, with_year: bool = True) -> str:
-        months = _RUSSIAN_MONTHS if self.russian else _ENGLISH_MONTHS
+        months = RUSSIAN_MONTHS_OF_DATES if self.russian else ENGLISH_MONTHS
         text = f"{day.day} {months[day.month - 1]}"
         if with_year:
             text += f" {day.year}{self.choose(' года', '')}"

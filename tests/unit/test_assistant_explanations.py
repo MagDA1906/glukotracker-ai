@@ -8,7 +8,7 @@ from itertools import combinations
 import pytest
 
 from app.services.assistant.explanations import Rule, insert_values
-from tests.unit.explanations import broken, cleaned, facts_of, messages
+from tests.unit.explanations import broken, cleaned, facts_of, glucose, messages
 
 MEAN_RU = "Какой был средний сахар в ноябре?"
 MEAN_EN = "What was my average in November?"
@@ -171,6 +171,13 @@ GOOD = [
         " недели. Время в целевом диапазоне в ноябре {p1_in_range_than_p2}, чем на"
         " прошлой неделе.",
     ),
+    (
+        IN_COMPARED_EN,
+        "Compared with last week ({p2}), in November ({p1}) the time in the target"
+        " range ({limits}) was {p1_in_range_than_p2}. It was {p1_in_range_percentage}"
+        " in November, and last week it was {p2_in_range_percentage}. Only"
+        " {p2_coverage} of the period is covered by data.",
+    ),
     (COUNT_RU, "В ноябре ({p1}) у вас {p1_measurement_count}."),
     (COUNT_EN, "In November ({p1}) you have {p1_measurement_count}."),
     (DATA_RU, "Ваши данные охватывают время {data_range}."),
@@ -246,6 +253,13 @@ def damage(question: str, answer: str) -> Iterator[Damaged]:
         if "{p2}" in answer and one in answer.lower() and other in answer.lower():
             yield damaged("names of the periods swapped", swap(answer, one, other))
 
+    for name in references:
+        if name.endswith("percentage"):
+            of_period = " всего периода" if russian else " of the period"
+            text = answer.replace(" of the time", "").replace(" времени", "")
+            text = text.replace(f"{{{name}}}", f"{{{name}}}{of_period}")
+            yield damaged(f"{name}{of_period}", text)
+
     claims = (
         [
             " Сахар вырос.",
@@ -254,6 +268,7 @@ def damage(question: str, answer: str) -> Iterator[Damaged]:
             " Это из-за праздников.",
             " Это хороший результат.",
             " Обратитесь к врачу.",
+            " Your data is {p1}.",
         ]
         if russian
         else [
@@ -263,6 +278,7 @@ def damage(question: str, answer: str) -> Iterator[Damaged]:
             " This is because of the holidays.",
             " This is a good result.",
             " Talk to your doctor.",
+            " Ваши данные: {p1}.",
         ]
     )
     for claim in claims:
@@ -407,6 +423,189 @@ def test_broken_rule_is_named(question: str, answer: str, rule: Rule):
     assert rule in broken(question, answer, facts_of(question))
 
 
+# Found in a review. Every one of them was accepted before.
+IN_NOVEMBER = "In November ({p1}) your average glucose was {p1_mean}"
+FALSE = [
+    # Whether a value is in the range is no fact.
+    (MEAN_EN, f"{IN_NOVEMBER}, above the target range."),
+    (MEAN_EN, f"{IN_NOVEMBER}, within the target range."),
+    (MEAN_RU, "В ноябре ({p1}) средний был {p1_mean}, что выше целевого диапазона."),
+    (
+        EXTREMES_EN,
+        "This month ({p1}) your lowest glucose was {p1_minimum}, below the target"
+        " range, and your highest was {p1_maximum}.",
+    ),
+    (
+        IN_EN,
+        "In November ({p1}) your glucose was between {limits}. The time in the target"
+        " range was {p1_in_range_percentage}.",
+    ),
+    (
+        ABOVE_HOURS_EN,
+        "In November ({p1}), on average, you were above the target range ({limits}) for"
+        " {p1_above_range_duration}.",
+    ),
+    # A direction in the model's own words.
+    (
+        COMPARED_EN,
+        "Your highest average was last week ({p2}): {p2_mean}. In November ({p1}) the"
+        " average was {p1_mean}. That is {p1_mean_than_p2} than last week.",
+    ),
+    (
+        COMPARED_RU,
+        "Самый высокий средний уровень был на прошлой неделе ({p2}): {p2_mean}. В"
+        " ноябре ({p1}) средний уровень был {p1_mean}. Это {p1_mean_than_p2}, чем на"
+        " прошлой неделе.",
+    ),
+    # A difference or a value of the other period.
+    (
+        COMPARED_EN,
+        f"{IN_NOVEMBER}, compared to last week ({{p2}}), when it was"
+        " {p1_mean_than_p2}. Last week the average was {p2_mean}.",
+    ),
+    (
+        COMPARED_RU,
+        "В ноябре ({p1}) средний был {p1_mean} по сравнению с прошлой неделей ({p2}),"
+        " когда он был {p1_mean_than_p2}. На прошлой неделе средний был {p2_mean}.",
+    ),
+    *(
+        (
+            COMPARED_EN,
+            f"Last week ({{p2}}), {words} November ({{p1}}), the average was"
+            " {p1_mean}. Last week the average was {p2_mean}. In November it was"
+            " {p1_mean_than_p2} than last week.",
+        )
+        for words in ("compared with", "as in", "and in", "unlike in")
+    ),
+    (
+        COMPARED_RU,
+        "На прошлой неделе ({p2}), как и в ноябре ({p1}), средний был {p1_mean}. На"
+        " прошлой неделе средний был {p2_mean}. В ноябре он был {p1_mean_than_p2}, чем"
+        " на прошлой неделе.",
+    ),
+    # Another name for a value of the same kind.
+    (
+        COMPARED_EN,
+        f"{IN_NOVEMBER}. That is {{p1_mean_than_p2}} than last week ({{p2}}). Last week"
+        " the peak was {p2_mean}.",
+    ),
+    (
+        IN_COMPARED_EN,
+        "In November ({p1}) you were in the target range ({limits}) for"
+        " {p1_in_range_percentage} of the time. That is {p1_in_range_than_p2} than last"
+        " week ({p2}), when you were outside the range for {p2_in_range_percentage}."
+        " Last week's data covers only {p2_coverage} of the period.",
+    ),
+    (COUNT_EN, "In November ({p1}) you had {p1_measurement_count} outside the range."),
+    # A part of a period, or what is around it.
+    *(
+        (MEAN_EN, f"{words} November ({{p1}}) your average was {{p1_mean}}.")
+        for words in (
+            *("Before", "After", "In early", "At the end of", "Except in", "Until"),
+            *("On the first of", "On the seventh of", "On the sixteenth of"),
+        )
+    ),
+    *(
+        (MEAN_RU, f"{words} ноября ({{p1}}) средний был {{p1_mean}}.")
+        for words in ("До", "После", "В начале", "В конце", "Пятого", "Седьмого")
+    ),
+    (MEAN_EN, f"{IN_NOVEMBER} in several cases."),
+    (MEAN_EN, f"{IN_NOVEMBER}, a couple."),
+    (MEAN_EN, f"{IN_NOVEMBER} at lunchtime."),
+    # A share of the period.
+    *(
+        (
+            IN_EN,
+            f"In November ({{p1}}) you were in the target range ({{limits}}) for"
+            f" {{p1_in_range_percentage}} of the {words} period.",
+        )
+        for words in ("total", "selected", "whole")
+    ),
+    (
+        IN_RU,
+        "В ноябре ({p1}) вы были в целевом диапазоне ({limits})"
+        " {p1_in_range_percentage} от всего периода.",
+    ),
+    (
+        "What percentage of the time was I in range in the last 7 days?",
+        "You were in the target range ({limits}) for {p1_in_range_percentage} of {p1}."
+        " The data covers only {p1_coverage}.",
+    ),
+    # What is not in the data.
+    (
+        IN_COMPARED_EN,
+        "In November ({p1}) you were in the target range ({limits}) for"
+        " {p1_in_range_percentage} of the time. That is {p1_in_range_than_p2} than last"
+        " week ({p2}), when it was {p2_in_range_percentage}. Last week the data fails"
+        " to cover {p2_coverage} of the period.",
+    ),
+    (MEAN_EN, f"{IN_NOVEMBER}, based on insufficient data."),
+    (MEAN_EN, f"{IN_NOVEMBER} with complete data."),
+    *(
+        (MEAN_EN, f"{IN_NOVEMBER}, {words}.")
+        for words in (
+            *("typical for prediabetes", "which is abnormal", "which is acceptable"),
+            *("driven by the holidays", "which meets the target", "as a result of it"),
+        )
+    ),
+    *(
+        (MEAN_RU, f"В ноябре ({{p1}}) средний был {{p1_mean}}, {words}.")
+        for words in (
+            *("это преддиабет", "это неплохо", "за счёт спорта", "в результате диеты"),
+            *("на фоне простуды", "в связи с болезнью", "данных недостаточно"),
+        )
+    ),
+    # Another language in the same letters.
+    (COUNT_EN, "Im November ({p1}) haben Sie {p1_measurement_count}."),
+    (MEAN_EN, "En November ({p1}) votre average est {p1_mean}."),
+]
+
+
+@pytest.mark.parametrize(("question", "answer"), FALSE)
+def test_false_answer_is_rejected(question: str, answer: str):
+    assert broken(question, answer, facts_of(question))
+
+
+TOO_FEW = (glucose(count=2), glucose())
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        (
+            MEAN_EN,
+            "In November ({p1}) your average could not be calculated because there were"
+            " too few measurements ({p1_too_few}).",
+        ),
+        (MEAN_EN, "In November ({p1}) there is not enough data ({p1_too_few})."),
+        (
+            MEAN_RU,
+            "В ноябре ({p1}) данных недостаточно для расчёта среднего, так как было"
+            " слишком мало измерений ({p1_too_few}).",
+        ),
+    ],
+)
+def test_too_few_measurements_are_the_only_reason(question: str, answer: str):
+    facts = facts_of(question, statistics=TOO_FEW)
+    assert messages(question, answer, facts) == {}
+
+    for word in ("because there were", "так как было"):
+        invented = answer.replace(f"{word} too", "because of stress, too")
+        invented = invented.replace(f"{word} слишком", "из-за стресса слишком")
+        if invented != answer:
+            assert Rule.CLAIMS in broken(question, invented, facts)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["{p1_*mean*}", "{`p1_mean`}", "{p1_mean`}", "{ p1_mean}"],
+)
+def test_malformed_reference_is_not_repaired(answer: str):
+    text = f"In November ({{p1}}) your average was {answer}."
+
+    assert Rule.REFERENCES in broken(MEAN_EN, text, facts_of(MEAN_EN))
+
+
 def test_formatting_is_left_out():
     text = cleaned(MEAN_EN, "## In November\n**Average**: `{p1_mean}`  ", {})
 
@@ -424,6 +623,8 @@ def test_formatting_is_left_out():
         (GENERAL_EN, "{p1_mean} measurements", None),
         (GENERAL_EN, "{p1_below_range_percentage} mmol/L", None),
         (GENERAL_EN, "{p2_mean}%", None),
+        (COUNT_EN, "{p1_measurement_count} mmol/L", None),
+        (COUNT_EN, "{p1_measurement_count}%", None),
     ],
 )
 def test_only_a_unit_that_the_value_has_already_is_left_out(
@@ -441,6 +642,10 @@ def test_only_a_unit_that_the_value_has_already_is_left_out(
         (DATES_RU, "С 5 по 12 ноября ({p1}) средний", "За {p1} средний"),
         (DATES_EN, "The average from 5 to 12 November ({p1})", "The average for {p1}"),
         ("My average in 2025", "In 2025 ({p1}) the", "For {p1} the"),
+        # Another preposition, which would then stand before the dates.
+        (DATES_RU, "До 5 ноября ({p1}) средний", None),
+        ("My average on 5 November", "Before 5 November ({p1}) the", None),
+        ("Time in range on 5 November", "Half of 5 November ({p1})", None),
         # Another period, no reference, or a name without a number.
         (OUTSIDE_RU, "За последние 8 дней ({p1}) вы", None),
         (OUTSIDE_EN, "In the last 7 weeks ({p1}), you", None),

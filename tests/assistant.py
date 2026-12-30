@@ -82,7 +82,7 @@ def facts_given(messages: Sequence[Message]) -> dict[str, str]:
     }
 
 
-def EXPLAIN(messages: Sequence[Message]) -> TextAnswer:
+def explain(messages: Sequence[Message]) -> TextAnswer:
     """Write a right answer from the facts that the model was given."""
     assert isinstance(messages[0], SystemMessage)
     russian = messages[0].content.endswith("Russian")

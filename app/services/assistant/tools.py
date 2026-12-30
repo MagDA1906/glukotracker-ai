@@ -286,7 +286,7 @@ def validate_requests(
         return valid
 
     addition = (
-        f" The question also asks for: {missing}."
+        f" What the question asks for and you did not request: {missing}."
         f"{_PARTS_NOTE if missing.time_in_range else ''}"
         " Request everything it asks for in one step."
         if missing
