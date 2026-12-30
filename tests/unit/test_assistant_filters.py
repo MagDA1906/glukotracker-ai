@@ -1,8 +1,21 @@
 import pytest
 
-from app.services.assistant.filters import (
-    names_unsupported_filter,
+from app.services.assistant.questions import (
+    PartOfTimeError,
+    QuestionError,
+    read_period,
 )
+
+
+def is_about_a_part(question: str) -> bool:
+    try:
+        read_period(question)
+    except PartOfTimeError:
+        return True
+    except QuestionError:
+        # Such as a comparison, which is declined for another reason.
+        return False
+    return False
 
 
 @pytest.mark.parametrize(
@@ -59,7 +72,7 @@ from app.services.assistant.filters import (
     ],
 )
 def test_filter_is_recognised(question: str):
-    assert names_unsupported_filter(question)
+    assert is_about_a_part(question)
 
 
 @pytest.mark.parametrize(
@@ -105,4 +118,4 @@ def test_filter_is_recognised(question: str):
     ],
 )
 def test_whole_period_is_not_a_filter(question: str):
-    assert not names_unsupported_filter(question)
+    assert not is_about_a_part(question)

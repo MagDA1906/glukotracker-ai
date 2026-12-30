@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -22,24 +22,18 @@ from app.llm.provider import (
 )
 from app.services.analytics.data_range import DataRange
 from app.services.analytics.service import AnalyticsService
-from app.services.analytics.statistics import GlucoseStatistics, calculate_statistics
-from app.services.analytics.time_in_range import TargetRange, TimeInRangeStatistics
+from app.services.analytics.statistics import calculate_statistics
+from app.services.analytics.time_in_range import TargetRange
 from app.services.assistant.cleaning import clean
-from app.services.assistant.errors import (
-    ExplanationError,
-    ModelCallsUsedUpError,
-    NoResultError,
-)
+from app.services.assistant.errors import ExplanationError, NoChoiceError
 from app.services.assistant.explanations import find_violations, insert_values
-from app.services.assistant.facts import Run, build_facts, describe_facts
-from app.services.assistant.filters import (
-    names_unsupported_filter,
-    word_refusal,
-)
+from app.services.assistant.facts import Facts, build_facts, describe_facts
 from app.services.assistant.instructions import (
+    NO_TOOL_CALLED,
+    PERIOD_DOES_NOT_FIT,
+    REPEATED_REQUEST,
     build_correction,
     build_instructions,
-    build_request_for_tools,
 )
 from app.services.assistant.periods import (
     Interval,
@@ -47,50 +41,29 @@ from app.services.assistant.periods import (
     PeriodError,
     compute_interval,
 )
-from app.services.assistant.questions import QuestionError, read_question
-from app.services.assistant.replies import word_question_error
+from app.services.assistant.questions import QuestionError, read_period
+from app.services.assistant.replies import word_question_error, word_refusal
 from app.services.assistant.text import is_russian
 from app.services.assistant.tools import (
-    DATA_RANGE_TOOL,
-    STATISTICS_TOOL,
-    TIME_IN_RANGE_TOOL,
+    ANALYZE_TOOL,
     TOOL_DEFINITIONS,
-    DataRangeRequest,
-    PeriodResult,
-    PeriodStatistics,
-    PeriodTimeInRange,
-    RejectedRequestsError,
-    RequestedPeriod,
-    StatisticsRequest,
-    TimeInRangeRequest,
+    Analysis,
+    DeclineReason,
+    Metric,
+    RequestError,
     ToolCall,
-    ValidRequest,
     describe_arguments,
-    describe_data_range,
-    describe_statistics,
-    describe_time_in_range,
-    reports_unsupported_filter,
-    validate_requests,
+    describe_average,
+    read_choice,
 )
 
 logger = logging.getLogger(__name__)
-
-MAX_MODEL_CALLS = 4
-MAX_TOOL_CALLS = 8
 
 
 @dataclass(frozen=True)
 class AssistantAnswer:
     answer: str
     tool_calls: list[ToolCall]
-
-
-@dataclass(frozen=True)
-class _Rejection:
-    """Why an answer cannot be returned, for the model and if it stays so."""
-
-    error: LLMError
-    correction: str
 
 
 class AssistantService:
@@ -153,225 +126,195 @@ class AssistantService:
         self, *, dataset_id: UUID, user_id: UUID, question: str, timezone: ZoneInfo
     ) -> AssistantAnswer:
         now = datetime.now(UTC)
+        russian = is_russian(question)
         # Also checks the ownership, before the model is contacted.
         data_range = await self._get_data_range(dataset_id=dataset_id, user_id=user_id)
 
-        if names_unsupported_filter(question):
-            return self._decline_filter(question)
-
-        try:
-            scope = read_question(question)
-            periods = [
-                RequestedPeriod(
-                    period,
-                    compute_interval(
-                        period, now=now, timezone=timezone, data_range=data_range
-                    ),
-                )
-                for period in scope.periods
-            ]
-        except (QuestionError, PeriodError) as error:
-            # Without the message: words of the question could be in it.
-            logger.info("Question declined: reason=%s", type(error).__name__)
-            return AssistantAnswer(
-                answer=word_question_error(error, question), tool_calls=[]
+        def compute(period: Period) -> Interval | None:
+            return compute_interval(
+                period, now=now, timezone=timezone, data_range=data_range
             )
 
-        russian = is_russian(question)
+        try:
+            period = read_period(question)
+            interval = compute(period)
+        except (QuestionError, PeriodError) as error:
+            # Without the message: words of the question could be in it.
+            return _decline(
+                type(error).__name__, word_question_error(error, russian=russian)
+            )
+
         messages: list[Message] = [
-            SystemMessage(
-                build_instructions(
-                    asked=scope.asked, periods=scope.periods, russian=russian
-                )
-            ),
+            SystemMessage(build_instructions(russian=russian)),
             UserMessage(question),
         ]
-        tool_calls: list[ToolCall] = []
-        # The same results, with the requests that they are for.
-        runs: list[Run] = []
-        # Filled by the tools that run.
-        earlier: list[PeriodResult] = []
-        corrected = False
 
-        for call in range(1, MAX_MODEL_CALLS + 1):
+        def fits(chosen: Analysis) -> bool:
+            """Tell whether both readings of the period have the same bounds."""
+            try:
+                return chosen.period is not None and compute(chosen.period) == interval
+            except PeriodError:
+                return False
+
+        choice = await self._choose(messages, fits)
+        if isinstance(choice, DeclineReason):
+            return _decline(choice.value, word_refusal(choice, russian=russian))
+
+        tool_call = await self._analyze(
+            choice.metric,
+            period,
+            interval,
+            dataset_id=dataset_id,
+            user_id=user_id,
+            timezone=timezone,
+        )
+        facts = build_facts(
+            tool_call.result,
+            period=period,
+            unfinished=interval is not None and interval.unfinished,
+            russian=russian,
+        )
+        # The model gets the meaning of the result, never a value.
+        messages.append(
+            ToolResultMessage(
+                tool_call.name, json.dumps(describe_facts(facts), ensure_ascii=False)
+            )
+        )
+        answer = await self._explain(messages, facts, period=period, russian=russian)
+        return AssistantAnswer(answer=answer, tool_calls=[tool_call])
+
+    async def _choose(
+        self, messages: list[Message], fits: Callable[[Analysis], bool]
+    ) -> Analysis | DeclineReason:
+        """Let the model choose what to calculate, and once more if it does not fit.
+
+        The request for the analysis is added to the messages.
+        """
+        for is_last in (False, True):
             reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
-
             if isinstance(reply, TextAnswer):
-                answer = _finish(
-                    reply.text, runs, periods=scope.periods, russian=russian
-                )
-                if isinstance(answer, str):
-                    return AssistantAnswer(answer=answer, tool_calls=tool_calls)
-                if corrected or call == MAX_MODEL_CALLS:
-                    raise answer.error
-
-                corrected = True
-                messages += [reply, UserMessage(answer.correction)]
+                logger.warning("Choice rejected: no tool requested")
+                if is_last:
+                    raise NoChoiceError("no tool requested")
+                messages += [reply, UserMessage(NO_TOOL_CALLED)]
                 continue
-
-            if reports_unsupported_filter(reply.requests):
-                return self._decline_filter(question)
-
-            # Results of the last call could not be given to the model any more.
-            if call == MAX_MODEL_CALLS:
-                break
 
             messages.append(reply)
-
             try:
-                valid_requests = validate_requests(
-                    reply.requests,
-                    allowance=MAX_TOOL_CALLS - len(tool_calls),
-                    periods=periods,
-                    target_range=scope.target_range,
-                    asked=scope.asked.values,
-                    is_first=not tool_calls,
-                )
-            except RejectedRequestsError as rejection:
-                errors = rejection.errors
+                choice = read_choice(reply.requests)
+            except RequestError as error:
                 # Without the names: the model could have put anything there.
-                logger.warning("Tool requests rejected: count=%d", len(errors))
+                logger.warning("Choice rejected: invalid request")
+                if is_last:
+                    raise NoChoiceError("invalid request") from None
+                correction = str(error)
+            else:
+                if isinstance(choice, DeclineReason) or fits(choice):
+                    return choice
+                logger.info("Choice rejected: another period")
+                if is_last:
+                    return DeclineReason.UNCLEAR_PERIOD
+                correction = PERIOD_DOES_NOT_FIT
+
+            messages.extend(
+                ToolResultMessage(request.name, json.dumps({"error": correction}))
+                for request in reply.requests
+            )
+
+        raise AssertionError("The last attempt returns or raises.")
+
+    async def _explain(
+        self,
+        messages: list[Message],
+        facts: Facts,
+        *,
+        period: Period,
+        russian: bool,
+    ) -> str:
+        """Let the model explain the facts, and once more if it breaks a rule."""
+        for is_last in (False, True):
+            reply = await self.provider.complete(messages, TOOL_DEFINITIONS)
+            messages.append(reply)
+            if not isinstance(reply, TextAnswer):
+                logger.warning("Answer rejected: another tool request")
+                if is_last:
+                    raise ExplanationError("another tool request")
                 messages.extend(
-                    ToolResultMessage(request.name, json.dumps({"error": error}))
-                    for request, error in zip(reply.requests, errors, strict=True)
+                    ToolResultMessage(
+                        request.name, json.dumps({"error": REPEATED_REQUEST})
+                    )
+                    for request in reply.requests
                 )
                 continue
 
-            for request, wanted in zip(reply.requests, valid_requests, strict=True):
-                own_runs: list[Run] = []
-                for run in wanted:
-                    started = time.monotonic()
-                    tool_call = await self._run(
-                        run,
-                        dataset_id=dataset_id,
-                        user_id=user_id,
-                        timezone=timezone,
-                        earlier=earlier,
-                    )
-                    logger.info(
-                        "Tool finished: name=%s duration=%.2fs",
-                        tool_call.name,
-                        time.monotonic() - started,
-                    )
-                    tool_calls.append(tool_call)
-                    own_runs.append((run, tool_call.result))
+            text = clean(reply.text, facts, period=period, russian=russian)
+            violations = find_violations(text, facts, period=period, russian=russian)
+            if not violations:
+                return insert_values(text, facts)
 
-                runs += own_runs
-                # The model gets the meaning of the results, never a value.
-                facts = build_facts(own_runs, periods=scope.periods, russian=russian)
-                messages.append(
-                    ToolResultMessage(
-                        request.name,
-                        json.dumps(describe_facts(facts), ensure_ascii=False),
-                    )
-                )
+            # Without the text: it can have words of the question.
+            logger.warning(
+                "Answer rejected: rules=%s count=%d",
+                violations.names,
+                len(violations.messages),
+            )
+            if is_last:
+                raise ExplanationError(f"broken rules: {violations.names}")
+            messages.append(UserMessage(build_correction(violations.messages)))
 
-        raise ModelCallsUsedUpError("no model calls left")
+        raise AssertionError("The last attempt returns or raises.")
 
-    def _decline_filter(self, question: str) -> AssistantAnswer:
-        """Refuse without any results, also of tools that ran before.
-
-        They are not about what the question asked for.
-        """
-        logger.info("Unsupported filter declined")
-        return AssistantAnswer(answer=word_refusal(question), tool_calls=[])
-
-    async def _run(
+    async def _analyze(
         self,
-        request: ValidRequest,
+        metric: Metric,
+        period: Period,
+        interval: Interval | None,
         *,
         dataset_id: UUID,
         user_id: UUID,
         timezone: ZoneInfo,
-        earlier: list[PeriodResult],
     ) -> ToolCall:
-        """Run the tool. Its result is compared with the earlier and added to them."""
-        match request:
-            case DataRangeRequest():
-                data_range = await self._get_data_range(
-                    dataset_id=dataset_id, user_id=user_id
+        started = time.monotonic()
+        statistics = calculate_statistics([])
+        coverage = None
+        # A period without any duration, such as today at 00:00, has no data.
+        if interval is not None and interval.start < interval.end:
+            async with self.session.begin():
+                statistics = await self.analytics.get_statistics(
+                    dataset_id=dataset_id,
+                    user_id=user_id,
+                    start=interval.start,
+                    end=interval.end,
                 )
-                return ToolCall(
-                    name=DATA_RANGE_TOOL.name,
-                    arguments={},
-                    result=describe_data_range(data_range, timezone),
+                target_range = TargetRange()
+                time_in_range = await self.analytics.get_time_in_range(
+                    dataset_id=dataset_id,
+                    user_id=user_id,
+                    start=interval.start,
+                    end=interval.end,
+                    # The Coverage does not depend on them.
+                    lower_bound=target_range.lower_bound,
+                    upper_bound=target_range.upper_bound,
                 )
-            case StatisticsRequest(requested=requested):
-                interval = requested.interval
-                statistics = await self._get_statistics(
-                    interval, dataset_id=dataset_id, user_id=user_id
-                )
-                current = PeriodStatistics(interval, statistics)
-                result = describe_statistics(
-                    current,
-                    timezone,
-                    earlier=[e for e in earlier if isinstance(e, PeriodStatistics)],
-                )
-                earlier.append(current)
-                return ToolCall(
-                    name=STATISTICS_TOOL.name,
-                    arguments=describe_arguments(request, timezone),
-                    result=result,
-                )
-            case TimeInRangeRequest(requested=requested, target_range=target_range):
-                interval = requested.interval
-                time_in_range = PeriodTimeInRange(
-                    interval,
-                    target_range,
-                    await self._get_time_in_range(
-                        interval,
-                        target_range,
-                        dataset_id=dataset_id,
-                        user_id=user_id,
-                    ),
-                )
-                result = describe_time_in_range(
-                    time_in_range,
-                    timezone,
-                    earlier=[e for e in earlier if isinstance(e, PeriodTimeInRange)],
-                )
-                earlier.append(time_in_range)
-                return ToolCall(
-                    name=TIME_IN_RANGE_TOOL.name,
-                    arguments=describe_arguments(request, timezone),
-                    result=result,
-                )
+                coverage = time_in_range.coverage_percentage
 
-    async def _get_statistics(
-        self, interval: Interval | None, *, dataset_id: UUID, user_id: UUID
-    ) -> GlucoseStatistics:
-        if interval is None:
-            return calculate_statistics([])
-
-        async with self.session.begin():
-            return await self.analytics.get_statistics(
-                dataset_id=dataset_id,
-                user_id=user_id,
-                start=interval.start,
-                end=interval.end,
-            )
-
-    async def _get_time_in_range(
-        self,
-        interval: Interval | None,
-        target_range: TargetRange,
-        *,
-        dataset_id: UUID,
-        user_id: UUID,
-    ) -> TimeInRangeStatistics | None:
-        """Return None if the period has no duration, such as today at 00:00."""
-        if interval is None or interval.start >= interval.end:
-            return None
-
-        async with self.session.begin():
-            return await self.analytics.get_time_in_range(
-                dataset_id=dataset_id,
-                user_id=user_id,
-                start=interval.start,
-                end=interval.end,
-                lower_bound=target_range.lower_bound,
-                upper_bound=target_range.upper_bound,
-            )
+        tool_call = ToolCall(
+            name=ANALYZE_TOOL.name,
+            arguments=describe_arguments(metric, period, interval, timezone),
+            result=describe_average(
+                interval=interval,
+                average=statistics.mean,
+                count=statistics.count,
+                coverage=coverage,
+                timezone=timezone,
+            ),
+        )
+        logger.info(
+            "Tool finished: name=%s duration=%.2fs",
+            tool_call.name,
+            time.monotonic() - started,
+        )
+        return tool_call
 
     async def _get_data_range(self, *, dataset_id: UUID, user_id: UUID) -> DataRange:
         # A short transaction, so that no connection is held between model calls.
@@ -381,28 +324,7 @@ class AssistantService:
             )
 
 
-def _finish(
-    text: str, runs: Sequence[Run], *, periods: Sequence[Period], russian: bool
-) -> str | _Rejection:
-    """Check what the model wrote, and put the values into it."""
-    if not runs:
-        # Every question that is understood needs a result.
-        logger.warning("Answer rejected: no tool result")
-        return _Rejection(NoResultError("no tool ran"), build_request_for_tools())
-
-    facts = build_facts(runs, periods=periods, russian=russian)
-    text = clean(text, facts, periods=periods, russian=russian)
-    violations = find_violations(text, facts, periods=periods, russian=russian)
-    if not violations:
-        return insert_values(text, facts)
-
-    # Without the text: it can have words of the question.
-    logger.warning(
-        "Answer rejected: rules=%s count=%d",
-        violations.names,
-        len(violations.messages),
-    )
-    return _Rejection(
-        ExplanationError(f"broken rules: {violations.names}"),
-        build_correction(violations.messages),
-    )
+def _decline(reason: str, answer: str) -> AssistantAnswer:
+    """Refuse or ask back, without any result."""
+    logger.info("Question declined: reason=%s", reason)
+    return AssistantAnswer(answer=answer, tool_calls=[])

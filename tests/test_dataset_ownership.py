@@ -6,8 +6,8 @@ from httpx import AsyncClient, Response
 from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.llm.provider import TextAnswer
 from app.models.dataset import Dataset
+from tests.assistant import decline
 from tests.llm import ScriptedProvider, UseProvider
 from tests.operations import api_operations
 from tests.users import api_client, insert_user
@@ -37,7 +37,7 @@ REQUESTS: dict[tuple[str, str], dict[str, Any]] = {
 @pytest.fixture(autouse=True)
 def provider(use_provider: UseProvider) -> ScriptedProvider:
     """Only the owner's question gets this single answer."""
-    return use_provider(ScriptedProvider(TextAnswer("Hello")))
+    return use_provider(ScriptedProvider(decline("off_topic")))
 
 
 async def send(

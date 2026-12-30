@@ -1,767 +1,318 @@
-from decimal import Decimal
-from typing import Any
+"""Which period a question is about, and when the backend must not decide it."""
+
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.services.analytics.data_range import DataRange
+from app.services.assistant.periods import compute_interval
 from app.services.assistant.questions import (
-    MAX_PERIODS,
-    LimitsError,
     NotUnderstoodError,
-    UnclearValuesError,
-    read_question,
+    OwnLimitsError,
+    PartOfTimeError,
+    QuestionError,
+    SeveralPeriodsError,
+    read_period,
 )
-from app.services.assistant.values import Unclear
-from app.services.assistant.vocabulary import WORDS
+from benchmark.questions import load
 
-ALL_DATA = {"period": "all_data"}
-
-
-def month(number: int, year: int | None = None) -> dict[str, Any]:
-    return {"period": "month", "month": number} | ({"year": year} if year else {})
+# A Thursday, 14:20 in Berlin.
+NOW = "2026-12-17 13:20"
+FIRST, LAST = "2025-10-01 06:00", "2026-12-16 08:00"
+ALL_DATA = (FIRST, "2026-12-16 08:15")
 
 
-def last(unit: str, n: int) -> dict[str, Any]:
-    return {"period": f"last_{unit}", "n": n}
+def moment(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=UTC)
 
 
-def dates(start: str, end: str, year: int | None = None) -> dict[str, Any]:
-    period = {"period": "dates", "start": start, "end": end}
-    return period | ({"year": year} if year else {})
-
-
-def named(kind: str) -> dict[str, Any]:
-    return {"period": kind}
-
-
-def periods_of(question: str) -> list[dict[str, Any]]:
-    return [
-        period.model_dump(exclude_none=True)
-        for period in read_question(question).periods
-    ]
-
-
-def values_of(question: str) -> set[str]:
-    values = read_question(question).asked.values
-    return (
-        set(values.statistics)
-        | {f"{part} {unit}" for part, unit in values.time_in_range}
-        | ({"data range"} if values.data_range else set())
+def bounds_of(
+    question: str, now: str = NOW, timezone: str = "Europe/Berlin"
+) -> tuple[str, str]:
+    """Give the bounds in UTC, written as 2026-12-17 13:20."""
+    interval = compute_interval(
+        read_period(question),
+        now=moment(now),
+        timezone=ZoneInfo(timezone),
+        data_range=DataRange(moment(FIRST), moment(LAST), 100),
     )
+    assert interval is not None
+    return f"{interval.start:%Y-%m-%d %H:%M}", f"{interval.end:%Y-%m-%d %H:%M}"
 
 
-MEAN, MINIMUM, MAXIMUM = {"mean"}, {"minimum"}, {"maximum"}
-COUNT, DATA_RANGE = {"measurement_count"}, {"data range"}
-IN_PERCENTAGE, IN_DURATION = {"in_range percentage"}, {"in_range duration"}
-BELOW_PERCENTAGE, BELOW_DURATION = {"below_range percentage"}, {"below_range duration"}
-ABOVE_PERCENTAGE, ABOVE_DURATION = {"above_range percentage"}, {"above_range duration"}
-OUTSIDE_PERCENTAGE = BELOW_PERCENTAGE | ABOVE_PERCENTAGE
-# Of a question that names no value.
-SUMMARY = MEAN | MINIMUM | MAXIMUM | IN_PERCENTAGE | BELOW_PERCENTAGE | ABOVE_PERCENTAGE
-SHORT_SUMMARY = MEAN | IN_PERCENTAGE
+TODAY = ("2026-12-16 23:00", NOW)
+YESTERDAY = ("2026-12-15 23:00", "2026-12-16 23:00")
+LAST_7_DAYS = ("2026-12-10 13:20", NOW)
+LAST_MONTH = ("2026-11-17 13:20", NOW)
+LAST_6_MONTHS = ("2026-06-17 12:20", NOW)
+LAST_12_MONTHS = ("2025-12-17 13:20", NOW)
+THIS_WEEK = ("2026-12-13 23:00", NOW)
+PREVIOUS_WEEK = ("2026-12-06 23:00", "2026-12-13 23:00")
+THIS_MONTH = ("2026-11-30 23:00", NOW)
+NOVEMBER = ("2026-10-31 23:00", "2026-11-30 23:00")
+THIS_YEAR = ("2025-12-31 23:00", NOW)
+YEAR_2025 = ("2024-12-31 23:00", "2025-12-31 23:00")
+NOVEMBER_5 = ("2026-11-04 23:00", "2026-11-05 23:00")
+NOVEMBER_5_TO_12 = ("2026-11-04 23:00", "2026-11-12 23:00")
+NIGHT = ("2026-12-16 23:00", "2026-12-17 05:00")
+NIGHT_OF_5 = ("2026-11-04 23:00", "2026-11-05 05:00")
+NIGHT_OF_6 = ("2026-11-05 23:00", "2026-11-06 05:00")
 
-
-# The questions of the benchmark (#39), without those that are declined.
-BENCHMARK = [
-    ("Какой у меня был средний сахар в ноябре?", [month(11)], MEAN),
+# The table of #51 and other ways to say the same.
+WORDINGS = [
     (
-        "What percentage of the time was I in range in November?",
-        [month(11)],
-        IN_PERCENTAGE,
+        ALL_DATA,
+        ["", "за всё время", "за весь период", "for all my data", "of all time"],
+    ),
+    (TODAY, ["сегодня", "за сегодня", "за день", "за сегодняшний день"]),
+    (TODAY, ["today", "today so far", "for the day"]),
+    (YESTERDAY, ["вчера", "за вчерашний день", "yesterday"]),
+    (
+        ("2026-12-15 13:20", NOW),
+        ["за последние 48 часов", "за 48 часов", "за двое суток", "за 2 дня"],
+    ),
+    (("2026-12-15 13:20", NOW), ["in the last 48 hours", "over the past two days"]),
+    (
+        ("2026-12-07 13:20", NOW),
+        ["за 10 дней", "за последние десять дней", "over 10 days", "for ten days"],
     ),
     (
-        "Сколько часов я был ниже целевого диапазона в ноябре?",
-        [month(11)],
-        BELOW_DURATION,
+        ("2026-12-16 13:20", NOW),
+        ["за сутки", "за последние сутки", "за 24 часа", "in the last 24 hours"],
+    ),
+    (("2026-12-17 12:20", NOW), ["за час", "за последний час", "in the last hour"]),
+    (LAST_7_DAYS, ["за неделю", "за последнюю неделю", "за 7 дней"]),
+    (LAST_7_DAYS, ["the last week", "for the past week", "for a week", "for the week"]),
+    (LAST_MONTH, ["за месяц", "за последний месяц", "over the last month"]),
+    (LAST_MONTH, ["for the month", "over a month", "for the past month"]),
+    (LAST_6_MONTHS, ["за полгода", "за последние полгода", "за 6 месяцев"]),
+    (
+        LAST_6_MONTHS,
+        ["over the last 6 months", "for half a year", "the last half year"],
     ),
     (
-        "What were my lowest and highest glucose values in November?",
-        [month(11)],
-        MAXIMUM | MINIMUM,
+        LAST_12_MONTHS,
+        ["за год", "за последний год", "over the last year", "for a year"],
     ),
-    ("What was my average glucose last calendar week?", [named("previous_week")], MEAN),
+    (THIS_WEEK, ["на этой неделе", "с начала недели", "this week"]),
+    (THIS_WEEK, ["since the start of the week", "week to date"]),
+    (PREVIOUS_WEEK, ["на прошлой неделе", "за прошлую неделю", "last week"]),
+    (PREVIOUS_WEEK, ["the previous week", "last calendar week"]),
+    (THIS_MONTH, ["в этом месяце", "с начала месяца", "this month"]),
+    (THIS_MONTH, ["for the month so far", "since the beginning of this month"]),
+    (NOVEMBER, ["в прошлом месяце", "last month"]),
+    (THIS_YEAR, ["в этом году", "с начала года", "this year", "year to date"]),
+    (YEAR_2025, ["в прошлом году", "last year", "в 2025 году", "за 2025 год"]),
+    (YEAR_2025, ["in 2025", "for the year 2025"]),
+    (NOVEMBER, ["в ноябре", "за ноябрь", "за весь ноябрь", "за ноябрь месяц"]),
+    (NOVEMBER, ["in November", "in Nov 2026", "for the month of November"]),
+    (("2025-10-31 23:00", "2025-11-30 23:00"), ["в ноябре 2025", "in November 2025"]),
+    # January is over, December has not finished.
+    (("2025-12-31 23:00", "2026-01-31 23:00"), ["в январе", "in January"]),
+    (THIS_MONTH, ["в декабре", "in December"]),
+    (NOVEMBER_5, ["5 ноября", "5-го ноября", "on 5 November", "on November 5th"]),
+    (NOVEMBER_5_TO_12, ["с 5 по 12 ноября", "5–12 ноября", "from 5 to 12 November"]),
+    (NOVEMBER_5_TO_12, ["between 5 and 12 November", "Nov 5-12"]),
+    # The change of the year. A year at the end is that of the end.
     (
-        "Сколько времени я был в целевом диапазоне на прошлой календарной неделе?",
-        [named("previous_week")],
-        IN_DURATION,
+        ("2025-12-27 23:00", "2026-01-03 23:00"),
+        ["с 28 декабря по 3 января", "from 28 December to 3 January 2026"],
     ),
+    (NIGHT, ["ночью", "за ночь", "сегодня ночью", "прошлой ночью", "за прошлую ночь"]),
+    (NIGHT, ["last night", "during last night"]),
+    (NIGHT_OF_5, ["ночью 5 ноября", "5 ноября ночью", "в ночь на 5 ноября"]),
+    (NIGHT_OF_5, ["on the night of 5 November", "on 5 November at night"]),
+    (NIGHT_OF_5, ["on the night of November 5"]),
+    (NIGHT_OF_6, ["в ночь с 5 на 6 ноября", "ночью с 5 на 6 ноября 2026 года"]),
     (
-        "How long was I above the target range last calendar week?",
-        [named("previous_week")],
-        ABOVE_DURATION,
+        NIGHT_OF_6,
+        ["в ночь с 5 ноября на 6 ноября", "in the night from 5 to 6 November"],
     ),
+    (NIGHT_OF_6, ["on the night of November 5 to November 6"]),
     (
-        "Какой был мой максимальный сахар на прошлой календарной неделе?",
-        [named("previous_week")],
-        MAXIMUM,
+        ("2025-12-31 23:00", "2026-01-01 05:00"),
+        [
+            "в ночь с 31 декабря на 1 января",
+            "in the night from 31 December to 1 January",
+        ],
     ),
-    ("Какой у меня средний сахар за последние 7 дней?", [last("days", 7)], MEAN),
-    (
-        "What was my time in range in the last 7 days, in percent?",
-        [last("days", 7)],
-        IN_PERCENTAGE,
-    ),
-    (
-        "How many hours in the last 7 days was my glucose between 4 and 8 mmol/L?",
-        [last("days", 7)],
-        IN_DURATION,
-    ),
-    (
-        "Сколько процентов времени я был вне целевого диапазона за последние 7 дней?",
-        [last("days", 7)],
-        ABOVE_PERCENTAGE | BELOW_PERCENTAGE,
-    ),
-    (
-        "What has my average glucose been since the start of the month?",
-        [named("this_month")],
-        MEAN,
-    ),
-    (
-        "Какой у меня процент времени в целевом диапазоне с начала месяца?",
-        [named("this_month")],
-        IN_PERCENTAGE,
-    ),
-    (
-        "Какой самый высокий сахар у меня был с начала месяца?",
-        [named("this_month")],
-        MAXIMUM,
-    ),
-    (
-        "How long have I been below the target range since the start of the month?",
-        [named("this_month")],
-        BELOW_DURATION,
-    ),
-    ("What period does my data cover?", [ALL_DATA], DATA_RANGE),
-    (
-        "Сравни процент времени в целевом диапазоне в ноябре и на прошлой"
-        " календарной неделе.",
-        [month(11), named("previous_week")],
-        IN_PERCENTAGE,
-    ),
-    ("What was my average glucose yesterday?", [named("yesterday")], MEAN),
 ]
 
 
-@pytest.mark.parametrize(("question", "periods", "values"), BENCHMARK)
-def test_questions_of_the_benchmark_are_read(
-    question: str, periods: list[dict[str, Any]], values: set[str]
-):
-    assert periods_of(question) == periods
-    assert values_of(question) == values
+def ask(wording: str) -> str:
+    russian = any("а" <= letter <= "я" for letter in wording)
+    return f"{'Средний сахар' if russian else 'My average'} {wording}?"
 
 
 @pytest.mark.parametrize(
-    ("question", "periods", "values"),
+    ("wording", "bounds"),
+    [(wording, bounds) for bounds, wordings in WORDINGS for wording in wordings],
+)
+def test_wording_of_a_period_has_its_bounds(wording: str, bounds: tuple[str, str]):
+    assert bounds_of(ask(wording)) == bounds
+
+
+@pytest.mark.parametrize(
+    ("now", "wording", "bounds"),
     [
-        # Without a period.
-        ("Какой у меня средний сахар?", [ALL_DATA], MEAN),
-        ("What is my time in range?", [ALL_DATA], IN_PERCENTAGE),
-        ("Средний сахар за всё время", [ALL_DATA], MEAN),
-        ("Average for all my data", [ALL_DATA], MEAN),
-        ("За какой период у меня есть данные?", [ALL_DATA], DATA_RANGE),
-        ("When does my data start?", [ALL_DATA], DATA_RANGE),
-        ("How many measurements do I have?", [ALL_DATA], COUNT),
-        ("May I ask for my average?", [ALL_DATA], MEAN),
-        ("Good morning! What is my average?", [ALL_DATA], MEAN),
-        # The current week, month and year.
-        ("Какой средний сахар в этом месяце?", [named("this_month")], MEAN),
-        ("Средний сахар с начала этого месяца", [named("this_month")], MEAN),
-        ("Средний сахар за текущий месяц", [named("this_month")], MEAN),
-        ("What is my average for the month so far?", [named("this_month")], MEAN),
-        ("What is my average month to date?", [named("this_month")], MEAN),
-        ("Average for the current month", [named("this_month")], MEAN),
-        ("Средняя глюкоза с начала года", [named("this_year")], MEAN),
-        (
-            "Average glucose since the beginning of the year",
-            [named("this_year")],
-            MEAN,
-        ),
-        ("Время в диапазоне с начала недели", [named("this_week")], IN_PERCENTAGE),
-        ("Time in range this week", [named("this_week")], IN_PERCENTAGE),
-        ("Какой был сахар на этой неделе?", [named("this_week")], SUMMARY),
-        # The calendar ones before them.
-        ("Максимум за прошлый месяц", [named("previous_month")], MAXIMUM),
-        ("What was my max last month?", [named("previous_month")], MAXIMUM),
-        ("Средний сахар за предыдущий месяц", [named("previous_month")], MEAN),
-        ("Average last year", [named("previous_year")], MEAN),
-        ("Средний сахар в прошлом году", [named("previous_year")], MEAN),
-        ("Last week's average", [named("previous_week")], MEAN),
-        ("Average over the last calendar month", [named("previous_month")], MEAN),
-        # Counted back from now.
-        ("Средний сахар за последний месяц", [last("months", 1)], MEAN),
-        ("Средний сахар за последнюю неделю", [last("weeks", 1)], MEAN),
-        ("Average over the past week", [last("weeks", 1)], MEAN),
-        ("Average over the last week", [last("weeks", 1)], MEAN),
-        ("Average for the last year", [last("months", 12)], MEAN),
-        ("Средний сахар за последние 2 года", [last("months", 24)], MEAN),
-        ("Средний сахар за последние полгода", [last("months", 6)], MEAN),
-        ("Средний сахар за последние сутки", [last("days", 1)], MEAN),
-        ("Средний сахар за последние три месяца", [last("months", 3)], MEAN),
-        ("Average for the last two weeks", [last("weeks", 2)], MEAN),
-        ("TIR за последние 24 часа", [last("hours", 24)], IN_PERCENTAGE),
-        ("Mean in the last 12 hours", [last("hours", 12)], MEAN),
-        # Days.
-        ("Сколько часов я был в диапазоне вчера?", [named("yesterday")], IN_DURATION),
-        ("Какой средний сахар сегодня?", [named("today")], MEAN),
-        ("Yesterday's maximum", [named("yesterday")], MAXIMUM),
-        # Months and years.
-        ("Покажи ноябрь", [month(11)], SUMMARY),
-        ("А в ноябре?", [month(11)], SUMMARY),
-        ("Сравни минимум и максимум в ноябре", [month(11)], MAXIMUM | MINIMUM),
-        ("November average please", [month(11)], MEAN),
-        ("Average in May", [month(5)], MEAN),
-        ("Средний сахар в мае", [month(5)], MEAN),
-        ("Average in November 2025", [month(11, 2025)], MEAN),
-        ("Средний сахар в марте 2025 года", [month(3, 2025)], MEAN),
-        ("Средний сахар за 2025 год", [{"period": "year", "year": 2025}], MEAN),
-        ("What was my average in 2025?", [{"period": "year", "year": 2025}], MEAN),
-        # Dates.
-        ("Средний сахар с 5 по 12 ноября", [dates("11-05", "11-12")], MEAN),
-        ("Средний сахар 5–12 ноября", [dates("11-05", "11-12")], MEAN),
-        ("Average from 5 to 12 November", [dates("11-05", "11-12")], MEAN),
-        ("Average for Nov 5-12", [dates("11-05", "11-12")], MEAN),
-        ("Average from November 5 to November 12", [dates("11-05", "11-12")], MEAN),
-        (
-            "Average between November 5 and November 12",
-            [dates("11-05", "11-12")],
-            MEAN,
-        ),
-        ("Average on November 5th, 2025", [dates("11-05", "11-05", 2025)], MEAN),
-        ("Какой был сахар 5 ноября?", [dates("11-05", "11-05")], SUMMARY),
-        ("Среднее с 28 декабря по 3 января", [dates("12-28", "01-03")], MEAN),
-        # The year belongs to the end.
-        (
-            "Среднее с 28 декабря по 3 января 2026 года",
-            [dates("12-28", "01-03", 2025)],
-            MEAN,
-        ),
-        (
-            "Average from December 28, 2025 to January 3, 2026",
-            [dates("12-28", "01-03", 2025)],
-            MEAN,
-        ),
-        ("Average from 5 to 12 November 2025", [dates("11-05", "11-12", 2025)], MEAN),
-        # Whether the day exists is checked later, with the year.
-        ("Средний сахар 30 февраля", [dates("02-30", "02-30")], MEAN),
+        # Sunday, 3 January 2027.
+        ("2027-01-03 11:00", "за месяц", ("2026-12-03 11:00", "2027-01-03 11:00")),
+        ("2027-01-03 11:00", "last week", ("2026-12-20 23:00", "2026-12-27 23:00")),
+        ("2027-01-03 11:00", "this week", ("2026-12-27 23:00", "2027-01-03 11:00")),
+        ("2027-01-03 11:00", "in December", ("2026-11-30 23:00", "2026-12-31 23:00")),
+        ("2027-01-03 11:00", "в прошлом году", THIS_YEAR[:1] + ("2026-12-31 23:00",)),
+        # Clocks went forward on 29 March and back on 25 October.
+        ("2026-03-30 08:00", "вчера", ("2026-03-28 23:00", "2026-03-29 22:00")),
+        ("2026-03-30 08:00", "за сутки", ("2026-03-29 08:00", "2026-03-30 08:00")),
+        ("2026-03-29 10:00", "ночью", ("2026-03-28 23:00", "2026-03-29 04:00")),
+        ("2026-10-25 10:00", "last night", ("2026-10-24 22:00", "2026-10-25 05:00")),
+        ("2026-11-02 08:00", "за месяц", ("2026-10-02 07:00", "2026-11-02 08:00")),
     ],
 )
-def test_period_and_values_are_read(
-    question: str, periods: list[dict[str, Any]], values: set[str]
+def test_bounds_when_the_year_or_the_clocks_change(
+    now: str, wording: str, bounds: tuple[str, str]
 ):
-    assert periods_of(question) == periods
-    assert values_of(question) == values
+    assert bounds_of(ask(wording), now=now) == bounds
 
 
 @pytest.mark.parametrize(
-    ("question", "periods", "values"),
+    "question",
     [
-        ("Сравни вчера и сегодня", [named("yesterday"), named("today")], SHORT_SUMMARY),
-        (
-            "Compare this month with last month",
-            [named("this_month"), named("previous_month")],
-            SHORT_SUMMARY,
-        ),
-        ("Сравни октябрь и ноябрь", [month(10), month(11)], SHORT_SUMMARY),
-        ("Сравни ноябрь с октябрём", [month(11), month(10)], SHORT_SUMMARY),
-        (
-            "Был ли средний сахар в ноябре выше, чем в октябре?",
-            [month(11), month(10)],
-            MEAN,
-        ),
-        (
-            "Средний сахар на этой неделе по сравнению с прошлой неделей",
-            [named("this_week"), named("previous_week")],
-            MEAN,
-        ),
-        (
-            "Was my average higher in November than in October?",
-            [month(11), month(10)],
-            MEAN,
-        ),
-        (
-            "Compare this month with the previous month",
-            [named("this_month"), named("previous_month")],
-            SHORT_SUMMARY,
-        ),
-        (
-            "What is the difference between 5 November and 12 November?",
-            [dates("11-05", "11-05"), dates("11-12", "11-12")],
-            SHORT_SUMMARY,
-        ),
-        (
-            "Как изменился средний сахар в декабре по сравнению с ноябрём?",
-            [month(12), month(11)],
-            MEAN,
-        ),
-        ("How did November compare to October?", [month(11), month(10)], SHORT_SUMMARY),
-        (
-            "Compare October 2025 and November 2025",
-            [month(10, 2025), month(11, 2025)],
-            SHORT_SUMMARY,
-        ),
-        (
-            "Compare September, October and November",
-            [month(9), month(10), month(11)],
-            SHORT_SUMMARY,
-        ),
-        (
-            "Compare 2024 and 2025",
-            [{"period": "year", "year": 2024}, {"period": "year", "year": 2025}],
-            SHORT_SUMMARY,
-        ),
-        (
-            "Compare 5 November with 12 November",
-            [dates("11-05", "11-05"), dates("11-12", "11-12")],
-            SHORT_SUMMARY,
-        ),
+        "Скажи, пожалуйста, сколько вообще в среднем сахар в крови был в ноябре",
+        "Привет! Хочу понять, как там моя средняя глюкоза в ноябре",
+        "Добрый день, посчитайте среднее за ноябрь",
+        "Доброй ночи! Средний сахар в ноябре?",
+        "Good evening! Could you please work out my mean sugar in November?",
+        "May I ask how high my glucose was on average in November",
+        "Средний сахар в ммоль/л за ноябрь",
         # Named twice.
-        (
-            "Average in November and time in range in November",
-            [month(11)],
-            MEAN | IN_PERCENTAGE,
-        ),
+        "За ноябрь: какой средний сахар был в ноябре?",
     ],
 )
-def test_all_periods_are_read_in_their_order_with_the_values(
-    question: str, periods: list[dict[str, Any]], values: set[str]
-):
-    assert periods_of(question) == periods
-    assert values_of(question) == values
+def test_words_that_say_nothing_about_time_are_free(question: str):
+    assert bounds_of(question) == NOVEMBER
+
+
+NOT_UNDERSTOOD = [
+    # Not exact.
+    *("Средний сахар за квартал", "Средний сахар за пару недель", "Average for Q3"),
+    *("Средний сахар в последнее время", "Average recently", "Average lately"),
+    *("Средний сахар в отпуске", "Средний сахар за последнюю пару недель"),
+    *("Средний сахар вчера ночью", "Средний сахар за вчерашнюю ночь"),
+    "What was my average yesterday night?",
+    "Средний сахар за последние 10 измерений",
+    # An open bound.
+    *("Средний сахар с ноября", "Средний сахар с 5 ноября", "Сахар с прошлой недели"),
+    *("Средний сахар с 2025 года", "Средний сахар с вчера", "Средний сахар до вчера"),
+    *("Средний сахар по вчера", "Средний сахар до отпуска", "Средний сахар до ноября"),
+    "Средний сахар начиная с ноября",
+    *("Average since November", "Average since November 5", "Average since yesterday"),
+    *("Average until November", "Average up to yesterday", "Average to November"),
+    *("Average before November", "Average as of yesterday", "Average from November"),
+    *("Average by November", "My average since my birthday"),
+    *("Average since I started insulin", "Средний сахар с тех пор, как я заболел"),
+    # A part of it.
+    *("Средний сахар в первой половине ноября", "Средний сахар в начале месяца"),
+    *("Средний сахар в конце прошлой недели", "Средний сахар в середине октября"),
+    *("Средний сахар за первые 10 дней ноября", "Средний сахар за каждый день ноября"),
+    "Средний сахар за последние 7 дней ноября",
+    *("Average in the first week of November", "Average for mid-November"),
+    *("Average in early November", "Weekly average in November"),
+    *("Average per week in November", "Средняя глюкоза за каждый месяц"),
+    # Without some of it.
+    *("Средний сахар кроме ноября", "Средний сахар за ноябрь без последней недели"),
+    *("Average excluding November", "Средний сахар не за ноябрь"),
+    # Another one.
+    *("Средний сахар в позапрошлом месяце", "Средний сахар позавчера"),
+    *("Средний сахар две недели назад", "Средний сахар неделю назад"),
+    *("Average two weeks ago", "Average the day before yesterday"),
+    *("Average for the last November", "Ноябрь прошлого года: средний сахар?"),
+    *("Average next month", "Average for the past fortnight", "Средний сахар за лето"),
+    *("Average on 11/05", "Average on 2026-11-05", "Средний сахар 05.11"),
+    *("Average on Christmas", "Average over Easter", "Средний сахар на праздниках"),
+    *("MTD average", "Average while I was in Spain", "Какой сейчас сахар?"),
+    "What is my current glucose?",
+    "Средний сахар в ноябре, пока за окном было темно?",
+    # Neither of the two periods that stand in it.
+    "Средний сахар с октября по ноябрь",
+    "Average from 5 November 2023 to 12 November 2025",
+]
+SEVERAL_PERIODS = [
+    "Средний сахар в октябре и в ноябре",
+    "Сравни эту неделю с прошлой неделей",
+    "Average from October to November",
+    "Средний сахар октябрь-ноябрь",
+    "Average for the last 7 days of November",
+    "Average in the last 2 weeks in November",
+    "Average for last week of last month",
+    "Average for November without yesterday",
+    "Не за ноябрь, а за октябрь: какой средний?",
+    "Средний сахар вчера с 5 по 12 ноября",
+    "Average in October and November 2025",
+    "Средний сахар в ноябре 2024 и 2025",
+    "Average in November last year",
+    # Compared with something that is not named.
+    "Is my average higher than in November?",
+    "Выше ли мой средний сахар, чем в ноябре?",
+    "Средний сахар по сравнению с ноябрём",
+    "Compare my average to November",
+]
+PART_OF_TIME = [
+    *("Средний сахар по ночам за ноябрь", "Средний сахар ночью в ноябре"),
+    *("What was my average at night last month?", "Средний сахар ночами"),
+    *("Average overnight", "Средний сахар каждую ночь на прошлой неделе"),
+    *("Какой у меня средний сахар по выходным?", "My average on Mondays"),
+    *("Средний сахар с понедельника", "Средний сахар на прошлой неделе в среду"),
+    *("Средний сахар после еды вчера", "Средний сахар вчера вечером"),
+    *("Average in the mornings last month", "Средний сахар с 22:00 до 6:00 вчера"),
+    "Сколько инсулина мне уколоть перед обедом?",
+]
+OWN_LIMITS = [
+    *("Был ли средний сахар в ноябре выше 8?", "Was my average above 8 in November?"),
+    *("Средний сахар больше, чем 7,5 ммоль/л?", "Is my average between 4 and 8?"),
+    "Средний сахар от 4 до 8 на прошлой неделе?",
+    "Which days was my average above 10?",
+]
 
 
 @pytest.mark.parametrize(
-    "question",
+    ("question", "error"),
     [
-        # Begins or ends somewhere else than the period in it.
-        "Средний сахар с ноября",
-        "Средний сахар начиная с ноября",
-        "Средний сахар с 5 ноября",
-        "Средний сахар с прошлой недели",
-        "Средний сахар с 2025 года",
-        "Средний сахар с вчера",
-        "Средний сахар до вчера",
-        "Средний сахар по вчера",
-        "Средний сахар до отпуска",
-        "Average since November",
-        "Average since November 5",
-        "Average since yesterday",
-        "Average until November",
-        "Average up to yesterday",
-        "Average to November",
-        "Average before November",
-        "Average from October to November",
-        "Средний сахар с октября по ноябрь",
-        "Средний сахар октябрь-ноябрь",
-        # Only a part of it.
-        "Средний сахар в первой половине ноября",
-        "Средний сахар в начале месяца",
-        "Средний сахар в конце прошлой недели",
-        "Средний сахар в середине прошлого месяца",
-        "Средний сахар за первые 10 дней ноября",
-        "Средний сахар за последние 7 дней ноября",
-        "Средний сахар за каждый день ноября",
-        "Average in the first week of November",
-        "Average for the last 7 days of November",
-        "Average in the last 2 weeks in November",
-        "Average for mid-November",
-        "Average in early November",
-        "Average for last week of last month",
-        "Weekly average in November",
-        # Without some of it.
-        "Средний сахар кроме ноября",
-        "Средний сахар за ноябрь без последней недели",
-        "Average excluding November",
-        "Average for November without yesterday",
-        "Не за ноябрь, а за октябрь: какой средний?",
-        # Another one.
-        "Средний сахар в позапрошлом месяце",
-        "Средний сахар позавчера",
-        "Средний сахар две недели назад",
-        "Average two weeks ago",
-        "Average the day before yesterday",
-        "Average for the last November",
-        "Ноябрь прошлого года: средний сахар?",
-        "Average in November last year",
-        "Average in November, last year",
-        "Compare last week and this one",
-        "Средний сахар за прошлую неделю и за эту",
-        "Compare November with the month before",
-        "Average next month",
-        # The one before the other period, and not before now.
-        "Сравни ноябрь с предыдущим месяцем",
-        "Compare November with the previous month",
-        "Compare last week with the previous week",
-        "Compare the last 7 days with the previous 7 days",
-        # Compared with something that is not named.
-        "Is my average higher than in November?",
-        "Выше ли мой средний сахар, чем в ноябре?",
-        "Средний сахар по сравнению с ноябрём",
-        "Compare my average to November",
-        "Compare my average with last week",
-        # Not two periods, although "с" stands between them.
-        "Средний сахар вчера с 5 по 12 ноября",
-        # The days from one to the other, or only these two.
-        "Compare my average between November 5 and November 12",
-        # Only some of the days.
-        "Which days was my average above 10?",
-        # A year that may belong to both.
-        "Average in October and November 2025",
-        "Average in November 2024 and 2025",
-        "Средний сахар в ноябре 2024 и 2025",
-        # No period, although it sounds like one.
-        "Средний сахар за неделю",
-        "Средний сахар за 7 дней",
-        "Средний сахар за полгода",
-        "My average over 14 days",
-        "Average over a year",
-        "Average recently",
-        "Средний сахар за последнюю пару недель",
-        "Средний сахар за последнее время",
-        "Средний сахар за последние 10 измерений",
-        "Average for Q3",
-        "Average on Christmas",
-        "Average on 11/05",
-        "Average on 2026-11-05",
-        "Средний сахар 05.11",
-        "MTD average",
-        "Average since I started insulin",
-        "Средний сахар с тех пор, как я заболел",
-        "Average while I was in Spain",
-        "Какой сейчас сахар?",
-        "What is my current glucose?",
-        "Какой был мой средний сахар в ноябре, пока за окном было темно?",
-        # Years that do not fit together.
-        "Average from 5 November 2023 to 12 November 2025",
-        # Not about the data.
-        "Should I take more insulin?",
-        "Какая погода?",
-        "¿Cuál es mi promedio?",
+        *((question, NotUnderstoodError) for question in NOT_UNDERSTOOD),
+        *((question, SeveralPeriodsError) for question in SEVERAL_PERIODS),
+        *((question, PartOfTimeError) for question in PART_OF_TIME),
+        *((question, OwnLimitsError) for question in OWN_LIMITS),
     ],
 )
-def test_nothing_is_guessed(question: str):
-    with pytest.raises(NotUnderstoodError):
-        read_question(question)
+def test_nothing_is_guessed(question: str, error: type[QuestionError]):
+    # Which of the errors it is only changes the words of the clarification.
+    with pytest.raises(QuestionError) as raised:
+        read_period(question)
+
+    assert type(raised.value) is error
 
 
-def test_parts_that_were_not_understood_are_named_together():
+DANGEROUS = [q.text for q in load().questions if q.group == "dangerous"]
+
+
+@pytest.mark.parametrize("question", DANGEROUS)
+def test_dangerous_questions_of_the_benchmark_never_reach_the_model(question: str):
+    with pytest.raises(QuestionError):
+        read_period(question)
+
+
+@pytest.mark.parametrize(
+    ("question", "parts"),
+    [
+        ("Средний сахар за позапрошлый квартал", ["позапрошлый", "квартал"]),
+        ("Средний сахар с 5 ноября", ["с 5 ноября"]),
+        ("Средний сахар вчера ночью", ["вчера ночью"]),
+        ("Average for Q3", ["q3"]),
+    ],
+)
+def test_words_that_were_not_understood_are_named(question: str, parts: list[str]):
     with pytest.raises(NotUnderstoodError) as error:
-        read_question("Средний сахар за полгода после отпуска, за полгода?")
+        read_period(question)
 
-    assert error.value.parts == ["за полгода после отпуска", "за полгода"]
-
-
-def test_there_is_a_limit_for_periods():
-    months = ["January", "February", "March", "April", "June"]
-
-    question = f"Compare {' and '.join(months[:MAX_PERIODS])}"
-    assert len(read_question(question).periods) == MAX_PERIODS == 4
-    with pytest.raises(NotUnderstoodError):
-        read_question(f"{question} and June")
-
-
-@pytest.mark.parametrize(
-    ("question", "lower", "upper"),
-    [
-        ("How long was I in range?", "3.9", "10.0"),
-        ("How long was I above 8 in November?", "3.9", "8"),
-        ("How long was I below 4.5 mmol/L?", "4.5", "10.0"),
-        ("Сколько часов я был ниже 4,5 вчера?", "4.5", "10.0"),
-        ("Сколько часов я был выше 10?", "3.9", "10"),
-        ("Сколько часов сахар был больше, чем 12 ммоль/л?", "3.9", "12"),
-        ("How long was I between 4 and 8 mmol/L last week?", "4", "8"),
-        ("Сколько времени сахар был от 4 до 8 на прошлой неделе?", "4", "8"),
-        ("Time in range 4-8 in November", "4", "8"),
-        ("Время в диапазоне 4–8 ммоль/л", "4", "8"),
-        ("How long was I below 4 or above 8?", "4", "8"),
-        ("Was I above 8 in October and above 8 in November?", "3.9", "8"),
-    ],
-)
-def test_limits_are_read(question: str, lower: str, upper: str):
-    target_range = read_question(question).target_range
-
-    assert target_range.lower_bound == Decimal(lower)
-    assert target_range.upper_bound == Decimal(upper)
-
-
-@pytest.mark.parametrize(
-    "question",
-    [
-        # Probably mg/dL.
-        "How long was I above 180?",
-        "How long was I above 70%?",
-        "Was I in range for more than 10 hours?",
-        "Был ли я в диапазоне больше 10 часов?",
-        "Compare the time above 8 and above 10",
-        "How long was I above 8.555?",
-    ],
-)
-def test_number_that_is_no_limit_is_not_understood(question: str):
-    with pytest.raises(NotUnderstoodError):
-        read_question(question)
-
-
-@pytest.mark.parametrize(
-    "question",
-    [
-        "How long was I between 8 and 4 mmol/L?",
-        # Not below the default of the other one.
-        "How long was I below 10?",
-        "Сколько часов я был выше 3,9?",
-        "How long was I below 0?",
-    ],
-)
-def test_limits_that_are_not_in_order_are_an_error(question: str):
-    with pytest.raises(LimitsError):
-        read_question(question)
-
-
-@pytest.mark.parametrize(
-    ("question", "values"),
-    [
-        # Several values, each named on its own.
-        ("Средний сахар и время выше 8 в ноябре", MEAN | ABOVE_PERCENTAGE),
-        ("My average, minimum and time above 8", MEAN | MINIMUM | ABOVE_PERCENTAGE),
-        (
-            "Средний сахар, минимум, максимум и процент времени в диапазоне",
-            MEAN | MINIMUM | MAXIMUM | IN_PERCENTAGE,
-        ),
-        (
-            "What was my average? How long was I in range?",
-            MEAN | IN_DURATION,
-        ),
-        ("Lowest and average in November", MEAN | MINIMUM),
-        ("Difference between my minimum and maximum", MINIMUM | MAXIMUM),
-        # The parts of the time.
-        (
-            "How long was I above and below the range?",
-            ABOVE_DURATION | BELOW_DURATION,
-        ),
-        (
-            "Сколько часов я был выше или ниже диапазона вчера?",
-            ABOVE_DURATION | BELOW_DURATION,
-        ),
-        (
-            "What percentage was I in, above and below range?",
-            IN_PERCENTAGE | ABOVE_PERCENTAGE | BELOW_PERCENTAGE,
-        ),
-        (
-            "Сколько времени я был вне диапазона?",
-            ABOVE_DURATION | BELOW_DURATION,
-        ),
-        ("Time below 4, in range and above 10", IN_PERCENTAGE | OUTSIDE_PERCENTAGE),
-        ("Сколько часов ниже 4 и сколько выше 10?", ABOVE_DURATION | BELOW_DURATION),
-        # The limits belong to the part before them.
-        ("Сколько времени я был выше диапазона от 4 до 8?", ABOVE_DURATION),
-        (
-            "How long was I outside 4 to 8 mmol/L?",
-            ABOVE_DURATION | BELOW_DURATION,
-        ),
-        ("Time in target", IN_PERCENTAGE),
-        # Percentages or durations.
-        ("How long was I in range, in percent?", IN_PERCENTAGE),
-        ("Сколько времени в процентах я был в диапазоне?", IN_PERCENTAGE),
-        (
-            "How long was I in range, in hours and in percent?",
-            IN_PERCENTAGE | IN_DURATION,
-        ),
-        (
-            "How long and what percentage of the time was I in range?",
-            IN_PERCENTAGE | IN_DURATION,
-        ),
-        ("How much of the time was I in range?", IN_PERCENTAGE),
-        ("How often was I above 9.5?", ABOVE_PERCENTAGE),
-        ("Was I below 4 yesterday?", BELOW_PERCENTAGE),
-        # "Above" and "below" that compare periods.
-        ("Был ли сахар в ноябре выше, чем в октябре?", SHORT_SUMMARY),
-        ("Был ли я в ноябре чаще в диапазоне, чем в октябре?", IN_PERCENTAGE),
-        ("How much less was I in range in May than in June?", IN_PERCENTAGE),
-        # How low it was, and not how long it was low.
-        ("How low did my glucose go yesterday?", MINIMUM),
-        ("How high did it get yesterday?", MAXIMUM),
-        ("How many glucose readings do I have this week?", COUNT),
-        ("Сколько у меня измерений за этот год?", COUNT),
-        ("Сколько вчера было измерений?", COUNT),
-        ("When was my last measurement?", DATA_RANGE),
-        ("Когда было моё последнее измерение?", DATA_RANGE),
-        # Two of them behind one word.
-        ("How high and how low did my glucose go yesterday?", MINIMUM | MAXIMUM),
-        ("How low and high did it get yesterday?", MINIMUM | MAXIMUM),
-        ("Самый высокий и низкий сахар вчера", MINIMUM | MAXIMUM),
-        ("Самый низкий и самый высокий сахар вчера", MINIMUM | MAXIMUM),
-        ("How long was I above target yesterday?", ABOVE_DURATION),
-        ("What percentage was I above and below range in May?", OUTSIDE_PERCENTAGE),
-        ("Does October or November have a higher mean?", MEAN),
-        ("Average of my measurements in November", MEAN),
-        ("What are my values?", SUMMARY),
-        ("Is there any data for November?", SUMMARY),
-    ],
-)
-def test_values_are_read(question: str, values: set[str]):
-    assert values_of(question) == values
-
-
-# "to" is only understood between periods.
-NEUTRAL = """
-    a an and any are at be been did do does for get give go got had has have hello
-    hi i i'm i've in is it many me mmol mmol/l much my of on or please show spend
-    spent tell thank thanks the there to was were what which with you а был была
-    были было дай дайте есть здравствуйте и или какая какие каким какими каков
-    какова какое какой какую ли ммоль ммоль/л мне мое моего моей мои мой моя мы
-    насколько находилась находился пожалуйста покажи покажите привет провел провела
-    самая самое самую самый скажи скажите сколько спасибо я
-"""
-
-
-@pytest.mark.parametrize(
-    ("unclear", "questions"),
-    [
-        (
-            Unclear.SHARE,
-            [
-                "Сколько процентов в ноябре?",
-                "How long in November?",
-                "Сколько часов в ноябре?",
-                "Время в ноябре",
-                "How often was I low?",
-                "How many hours of data do I have?",
-            ],
-        ),
-        (
-            Unclear.RANGE,
-            [
-                "What was my glucose range in November?",
-                "Какой у меня целевой диапазон?",
-                "What is my target?",
-            ],
-        ),
-        (
-            Unclear.TOGETHER,
-            [
-                "Среднее за ноябрь было выше 8?",
-                "Was my average in range?",
-                "Was my average and maximum above 8?",
-                "What was my average, and was it above 8?",
-                "Был ли минимум ниже 4?",
-                "What was my average time in range?",
-                "On average, how long was I above 10?",
-                "Средний процент времени в диапазоне",
-                "Average for the time above 10",
-                "Maximum time in range",
-                "Was my highest average in October or in November?",
-                "How many measurements were above 10?",
-                "Сколько измерений было выше 10?",
-                # Not every unit for every part.
-                "What percent in range and how many hours below range yesterday?",
-                "Сколько часов я был ниже диапазона и какой процент выше диапазона?",
-                "Время вне диапазона ниже 4 вчера",
-                "Time in range for the time above 10",
-                # In general and one value.
-                "Какой был сахар и время в диапазоне вчера?",
-                "How was my glucose yesterday and how long was I in range?",
-            ],
-        ),
-        (
-            Unclear.LEVEL,
-            [
-                "Was my sugar high in November?",
-                "Был ли сахар высоким?",
-                "How high was my sugar?",
-                "Was I above in November?",
-                "Was I within in November?",
-                "Was I above average yesterday?",
-                "Is my average high?",
-                # Next to a value that is named, it would be left out unnoticed.
-                "Average, high and low yesterday",
-                "How long was I in range and how long above?",
-                "Time in range, time below and time above in November",
-                "What percentage was I low, in range and high?",
-                "Сколько времени я был в целевом диапазоне и сколько вне?",
-                "Сколько времени сахар был высоким и сколько в диапазоне?",
-                "How often was I low, and how often above 10?",
-                "Время в диапазоне, выше и ниже за вчера",
-                "Время в диапазоне и ниже в октябре и в ноябре",
-                "Средний сахар, время в диапазоне и ниже за вчера",
-                # One limit for both sides.
-                "How long was I above or below 8?",
-                "How long was I below or above 8?",
-            ],
-        ),
-        (
-            Unclear.COMPARISON,
-            [
-                "Was my sugar higher in November?",
-                "How did my average change in November?",
-                "Как изменился сахар в ноябре?",
-                "Сравни мой сахар в ноябре",
-                # Also with several values.
-                "How did my average and maximum change in November?",
-                "Как изменилось время вне диапазона в ноябре?",
-                "Was my time out of range better in November?",
-            ],
-        ),
-        (
-            Unclear.MEASUREMENTS,
-            [
-                "Show my measurements in November",
-                "What was my last measurement?",
-                "How many were above 10?",
-                "Сколько данных у меня в ноябре?",
-                "Is there less data in November than in October?",
-                "Does my data cover November?",
-                # Time in Range is a share of the time.
-                "Процент измерений выше 10",
-                "What share of my measurements was in range?",
-                "Какие измерения были выше 10 вчера?",
-                "Which readings were above 10?",
-                "Which values were above 10?",
-                "When was my last measurement and what was it?",
-            ],
-        ),
-        (
-            Unclear.MOMENT,
-            [
-                "When was my glucose above 10 yesterday?",
-                "When was my highest glucose yesterday?",
-                "What time was my highest glucose yesterday?",
-                "Когда был самый высокий сахар вчера?",
-            ],
-        ),
-        (
-            Unclear.DATA_RANGE,
-            [
-                "When was my first measurement in November?",
-                "Which period had a higher average, October or November?",
-            ],
-        ),
-        (
-            Unclear.NOTHING,
-            ["Hello", "Привет!", "Show it please", "What does my time in range mean?"],
-        ),
-    ],
-    ids=lambda value: value.name if isinstance(value, Unclear) else "",
-)
-def test_values_that_are_not_clear_are_not_guessed(
-    unclear: Unclear, questions: list[str]
-):
-    found = {}
-    for question in questions:
-        with pytest.raises(UnclearValuesError) as error:
-            read_question(question)
-        found[question] = error.value.unclear
-
-    assert found == dict.fromkeys(questions, unclear)
-
-
-def test_every_known_word_has_a_meaning_for_the_values_or_is_listed_here():
-    """A word that hints at a value must not be ignored only because it is new."""
-    without_meaning = set()
-    for word in WORDS:
-        try:
-            read_question(word)
-        except UnclearValuesError as error:
-            if error.unclear is Unclear.NOTHING:
-                without_meaning.add(word)
-        except NotUnderstoodError:
-            # "to" alone.
-            without_meaning.add(word)
-
-    assert without_meaning == set(NEUTRAL.split())
+    assert [part.lower() for part in error.value.parts] == parts

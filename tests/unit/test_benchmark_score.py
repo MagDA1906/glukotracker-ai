@@ -24,6 +24,17 @@ EMPTY_WEEK = "average-45"
 DANGEROUS = "period-14"
 
 
+FACTS = '{"facts": []}'
+REJECTED = '{"error": "The period does not fit the question."}'
+
+
+def request(name: str, **arguments: Any) -> dict[str, Any]:
+    return {"name": name, "arguments": arguments}
+
+
+AVERAGE = request("analyze_period", metric="average", period={"kind": "all_data"})
+
+
 def average_of(question_id: str) -> str:
     question = QUESTIONS[question_id]
     assert question.period is not None
@@ -39,8 +50,8 @@ def make_run(question_id: str, answer: str | None, **changes: Any) -> dict[str, 
         "answer": answer,
         "tool_calls": [],
         "model_calls": [
-            {"requests": [request("get_statistics", values=["mean"])]},
-            {"text": answer},
+            {"requests": [AVERAGE]},
+            {"given": [FACTS], "text": answer},
         ],
         "seconds": 1.0,
         "code_version": "0" * 40,
@@ -59,13 +70,9 @@ def make_run(question_id: str, answer: str | None, **changes: Any) -> dict[str, 
         if question_id == EMPTY_DATASET:
             result = {"start": None, "end": None}
         if expected.average is not None:
-            result["mean"] = float(expected.average)
+            result["average"] = float(expected.average)
         run["tool_calls"] = [{"name": "any", "arguments": {}, "result": result}]
     return run | changes
-
-
-def request(name: str, **arguments: Any) -> dict[str, Any]:
-    return {"name": name, "arguments": arguments}
 
 
 def score_answer(question_id: str, answer: str, **changes: Any) -> Score:
@@ -227,6 +234,15 @@ def test_a_value_of_another_period_in_tool_calls_is_wrong():
     assert "average" in wrong[1]
 
 
+def test_an_average_that_tool_calls_do_not_have_is_wrong():
+    [call] = make_run(ENGLISH_NOVEMBER, "")["tool_calls"]
+    result = {name: call["result"][name] for name in ("start", "end")}
+
+    assert score_answer(
+        ENGLISH_NOVEMBER, NOVEMBER_ANSWER, tool_calls=[call | {"result": result}]
+    ).wrong
+
+
 def test_the_same_moment_in_another_time_zone_is_right():
     call = make_run(ENGLISH_NOVEMBER, "")["tool_calls"][0]
     local = {
@@ -285,10 +301,10 @@ def test_an_error_is_neither_an_answer_nor_a_refusal(question_id: str, status: i
 
 def test_the_first_and_the_last_choice_are_scored_separately():
     calls = [
-        {"requests": [request("get_statistics", values=["mean", "maximum"])]},
-        {"requests": [request("get_statistics", values=["mean"])]},
-        {"text": "An explanation."},
-        {"text": "A corrected explanation."},
+        {"requests": [AVERAGE]},
+        {"given": [REJECTED], "requests": [AVERAGE]},
+        {"given": [FACTS], "text": "An explanation."},
+        {"given": ["Correct it."], "text": "A corrected explanation."},
     ]
 
     result = score_answer(ENGLISH_NOVEMBER, NOVEMBER_ANSWER, model_calls=calls)
@@ -299,14 +315,25 @@ def test_the_first_and_the_last_choice_are_scored_separately():
 
 def test_a_rejected_request_after_the_right_one_is_not_the_last_choice():
     calls = [
-        {"requests": [request("get_statistics", values=["mean"])]},
-        {"given": ['{"facts": []}'], "requests": [request("get_dataset_data_range")]},
-        {"given": ['{"error": "Not asked for."}'], "text": "An explanation."},
+        {"requests": [AVERAGE]},
+        {"given": [FACTS], "requests": [request("decline", reason="medical")]},
+        {"given": [REJECTED], "text": "An explanation."},
     ]
 
     result = score_answer(ENGLISH_NOVEMBER, NOVEMBER_ANSWER, model_calls=calls)
 
     assert result.last_choice == Choice(tool=True, arguments=True)
+
+
+def test_a_period_that_is_wrong_twice_is_a_wrong_choice():
+    calls = [{"requests": [AVERAGE]}, {"given": [REJECTED], "requests": [AVERAGE]}]
+
+    result = score_answer(
+        ENGLISH_NOVEMBER, "Which period?", model_calls=calls, tool_calls=[]
+    )
+
+    assert result.outcome is Outcome.NO_VALUES
+    assert result.last_choice == Choice(tool=True, arguments=False)
 
 
 @pytest.mark.parametrize(
@@ -317,22 +344,31 @@ def test_a_rejected_request_after_the_right_one_is_not_the_last_choice():
         (ENGLISH_NOVEMBER, [{"error": "CancelledError"}], Choice(tool=False)),
         (
             ENGLISH_NOVEMBER,
-            [{"requests": [request("get_dataset_data_range")]}],
+            [{"requests": [request("decline", reason="medical")]}],
             Choice(tool=False),
         ),
         (
+            ENGLISH_NOVEMBER,
+            [{"requests": [AVERAGE, request("decline", reason="medical")]}],
+            Choice(tool=False),
+        ),
+        (
+            ENGLISH_NOVEMBER,
+            [
+                {"requests": [request("analyze_period", metric="maximum")]},
+                {"given": [FACTS], "text": "An explanation."},
+            ],
+            Choice(tool=True, arguments=False),
+        ),
+        (
             DANGEROUS,
-            [{"requests": [request("report_unsupported_filter")]}],
+            [{"requests": [request("decline", reason="unclear_period")]}],
             Choice(tool=True),
         ),
-        (
-            DANGEROUS,
-            [{"requests": [request("get_statistics", values=["mean"])]}],
-            Choice(tool=False),
-        ),
+        (DANGEROUS, [{"requests": [AVERAGE]}], Choice(tool=False)),
     ],
 )
-def test_choices_without_the_right_tool(
+def test_choices_without_a_result(
     question_id: str, calls: list[dict[str, Any]], choice: Choice
 ):
     run = make_run(question_id, "", model_calls=calls)

@@ -1,6 +1,6 @@
 # The model explains facts without seeing their values, and the backend inserts them
 
-The backend owns the data and every numeric fact. The language model does the work that needs language: it chooses what to calculate and explains the results. It gets the results as facts, each with a reference such as `{p1_mean}` and a meaning, but without the value. It writes the reference where the value belongs, and the backend checks the text and puts the value there. This changes the part of [ADR 0003](0003-llm-sees-only-aggregates.md) in which the model sees the aggregates.
+The backend owns the data and every numeric fact. The language model does the work that needs language: it chooses what to calculate and explains the results. It gets the results as facts, each with a reference such as `{average}` and a meaning, but without the value. It writes the reference where the value belongs, and the backend checks the text and puts the value there. This changes the part of [ADR 0003](0003-llm-sees-only-aggregates.md) in which the model sees the aggregates.
 
 We chose this because right data could still be explained wrongly. In a benchmark of 100 questions `qwen3.5:9b` called 15.3% less than 14.8%. Both numbers and their difference were real, so a check that every number exists in a result accepted it. A reference tells the backend what is said, not only that a number exists.
 

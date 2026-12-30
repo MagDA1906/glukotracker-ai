@@ -1,14 +1,12 @@
-"""Recognises questions about only some of the time in a period, and declines them."""
+"""Recognises questions about only some of the time in a period."""
 
 import re
 
-from app.services.assistant.text import is_russian
-
-# Only whole periods are supported. The real model understood such questions and
-# still requested statistics for the whole period, so this does not depend on it.
-# The list is not complete: other wordings and languages are left to the model.
-# A match is declined even if it could be a whole period, such as "since Monday":
-# a needless refusal is better than values for something else.
+# Only whole periods and single nights are supported. The real model understood such
+# questions and still requested values for the whole period, so this does not depend on
+# it. The list is not complete: other wordings are left to the model. A match is
+# declined even if it could be a whole period, such as "since Monday": a needless
+# refusal is better than values for something else.
 _PART_OF_DAY = (
     # Clock times: 22:00, 8 am, 8 o'clock, с 8 до 10 часов.
     r"\d{1,2}:\d{2}\b",
@@ -61,41 +59,11 @@ _ACTIVITY = (
     r"\bна\s+работе\b",
     r"\bтрениров(?:к|ок\b)",
 )
-_UNSUPPORTED_FILTER = re.compile(
+_PART_OF_TIME = re.compile(
     "|".join(_PART_OF_DAY + _DAYS_OF_WEEK + _ACTIVITY), re.IGNORECASE
 )
-_GREETING = re.compile(
-    r"\bgood\s+(?:morning|afternoon|evening|night)\b"
-    r"|\bдобр(?:ое|ого)\s+утр[оа]\b|\bдобр(?:ый|ого)\s+вечера?\b"
-    r"|\b(?:доброй|спокойной)\s+ночи\b",
-    re.IGNORECASE,
-)
 
 
-def names_unsupported_filter(question: str) -> bool:
-    return _UNSUPPORTED_FILTER.search(_GREETING.sub("", question)) is not None
-
-
-def word_refusal(question: str) -> str:
-    """Word the refusal without the model, in Russian or else in English.
-
-    The real model often thought about this until the deadline. The doctor is
-    named because the question can also ask for advice.
-    """
-    if is_russian(question):
-        return (
-            "Такой фильтр не поддерживается: нельзя отобрать данные по времени суток,"
-            " дням недели или занятиям."
-            " Можно спросить о датах, целых днях, неделях, месяцах и годах или о"
-            " последних часах, днях, неделях и месяцах: например, «вчера»,"
-            " «на прошлой неделе», «в этом году»."
-            " По вопросам лечения обратитесь к врачу."
-        )
-
-    return (
-        "Such a filter is not supported: data cannot be selected by time of day,"
-        " day of the week or activity."
-        " You can ask about dates, whole days, weeks, months and years, or the last"
-        " hours, days, weeks and months, for example yesterday, last week or this"
-        " year. For advice on treatment, ask your doctor."
-    )
+def names_part_of_time(text: str) -> bool:
+    """The known periods and greetings have to be left out of the text."""
+    return _PART_OF_TIME.search(text) is not None
