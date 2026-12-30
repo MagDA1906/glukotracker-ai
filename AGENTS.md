@@ -121,6 +121,7 @@ The history of `main` is linear: no merge commits.
 
 - Create one Pull Request for each branch when its implementation is complete.
 - The base is the previous branch for a stacked branch and `main` for any other.
+- Write the description in Russian. Titles, commits, code and documentation are in English.
 - Never merge a Pull Request into another feature branch.
 
 ### Review and merge
