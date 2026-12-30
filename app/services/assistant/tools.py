@@ -42,25 +42,29 @@ NOT_NAMED = "not_named"
 
 _KINDS = {
     "all_data": "the question has no word about time. This is a clear period",
+    "last_hours": "the last n hours. «за сутки» is n 24",
+    "last_days": "the last n days, «за 10 дней»",
+    "last_weeks": "the last n weeks back from now. «за неделю», «за последнюю неделю»,"
+    " the last week and the past week are n 1. Not for «прошлая» or last week without"
+    " the",
+    "last_months": "the last n months back from now. «за месяц», the last month and the"
+    " past month are n 1, «за полгода» is n 6, «за год», «за последний год» and the"
+    " last year are n 12",
     "today": "today, «сегодня», «за день»",
     "yesterday": "yesterday, «вчера»",
     "night": "one night: «ночью», «за ночь», «прошлой ночью», last night. With end if"
     " it has a date: the day on which the night ends. «в ночь с 5 на 6 ноября» is night"
     " with end 11-06, never dates; «ночью 5 ноября» is night with end 11-05",
-    "previous_week": "last week, «на прошлой неделе»: the calendar week before this"
-    " one",
-    "previous_month": "last month, «в прошлом месяце»",
-    "previous_year": "last year, «в прошлом году»",
+    "previous_week": "the calendar week before this one: last week, «на прошлой"
+    " неделе», «за прошлую неделю»",
+    "previous_month": "the calendar month before this one: «в прошлом месяце», last"
+    " month without the",
+    "previous_year": "the calendar year before this one: «в прошлом году», last year"
+    " without the",
     "this_week": "this week, «на этой неделе», «с начала недели»",
     "this_month": "this month, «в этом месяце», «с начала месяца», since the start of"
     " the month",
     "this_year": "this year, «в этом году», «с начала года»",
-    "last_hours": "the last n hours. «за сутки» is n 24",
-    "last_days": "the last n days, «за 10 дней»",
-    "last_weeks": "the last n weeks back from now. n 1 only for «за неделю», the last"
-    " week and the past week, but last week without the is previous_week",
-    "last_months": "the last n months back from now. n 1 for «за месяц», the last month"
-    " and the past month, n 6 for «за полгода», n 12 for «за год» and the last year",
     "month": "a month by its name, with month",
     "year": "a year by its number, such as 2025, with year",
     "dates": "one day or a range of days by their dates, with start and end",
