@@ -427,7 +427,7 @@ async def test_answer_has_the_days_that_the_period_includes(
         ("My average last month", IN_NOVEMBER),
         ("My average in November", analyze("month", month=11, year=2026)),
         ("My average in November", analyze("dates", start="11-01", end="11-30")),
-        ("Средний сахар 5 ноября", analyze("dates", start="11-05")),
+        ("Средний сахар 5 ноября", analyze("dates", start="11-05", end="11-05")),
         (
             "My average from 28 December to 3 January 2026",
             analyze("dates", start="12-28", end="01-03", year=2026),
@@ -478,6 +478,12 @@ MISREAD = [
     ("My average in November", IN_NOVEMBER, analyze("dates", start="5", end="12")),
     ("My average in November", IN_NOVEMBER, analyze("month", month=11, year=2099)),
     ("Средний сахар за 10 дней", analyze("last_days", n=10), analyze("last_days")),
+    # From that day on, not that day.
+    (
+        "Средний сахар 5 ноября",
+        analyze("dates", start="11-05", end="11-05"),
+        analyze("dates", start="11-05"),
+    ),
 ]
 
 
@@ -583,6 +589,15 @@ async def test_model_declines_with_a_reason_that_the_backend_words(
         together(decline("several_questions"), analyze()),
         ToolRequests((ToolRequest("decline", {"reason": "other"}),)),
         ToolRequests((ToolRequest("decline", {}),)),
+        # "How was my sugar?" names no value, and the model says so.
+        ToolRequests(
+            (
+                ToolRequest(
+                    "analyze_period",
+                    {"metric": "not_named", "period": {"kind": "all_data"}},
+                ),
+            )
+        ),
         # A metric that there is not yet.
         ToolRequests(
             (
@@ -593,7 +608,7 @@ async def test_model_declines_with_a_reason_that_the_backend_words(
             )
         ),
     ],
-    ids=["after", "before", "unknown reason", "no reason", "other metric"],
+    ids=["after", "before", "unknown reason", "no reason", "not named", "other metric"],
 )
 @pytest.mark.parametrize("corrected", [False, True])
 async def test_whatever_else_is_requested_a_refusal_leaves_no_values(
@@ -773,7 +788,7 @@ async def test_parameters_name_every_kind_of_period(
 
     [(_, [analysis, _])] = provider.calls
     parameters: dict[str, Any] = analysis.parameters["properties"]
-    assert parameters["metric"]["enum"] == ["average"]
+    assert parameters["metric"]["enum"] == ["average", "not_named"]
     kinds: Sequence[str] = parameters["period"]["properties"]["kind"]["enum"]
     assert set(kinds) == {
         *("all_data", "today", "yesterday", "night", "month", "year", "dates"),

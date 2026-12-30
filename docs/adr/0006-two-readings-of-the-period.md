@@ -13,8 +13,9 @@ We chose this because the closed vocabulary of ADR 0004 was safe but far too str
 
 ## Consequences
 
-- Words that say nothing about time are free. A word about time that the vocabulary does not know still ends in a clarification, before the model is contacted.
+- Words that say nothing about time are free. A known word about time that belongs to no wording of a period, such as "since" or "quarter", ends in a clarification before the model is contacted.
+- A word about time that is in no list is ignored by the backend, and the question then seems to be about another period or all data. Only the reading of the model stands against it. Every such word that is found is added, with a test.
 - A wrong period needs the same mistake twice, by a vocabulary and by a model. It is unlikely but not impossible, so an answer still names its period with the dates.
-- The backend no longer reads from words what is to be calculated, so it does not notice a wrong metric, such as the average for a question about the maximum. The answer always names its metric, and the benchmark asks many questions about what is not available.
-- The kinds of periods have to mean the same in the vocabulary and in the description of the tool. A new one needs both.
+- The backend no longer reads from words what is to be calculated, so it does not notice a wrong metric, such as the average for a question about the maximum. The answer always names its metric, and the benchmark asks many questions about what is not available. The model needs an honest way to say that a question names no metric: without one it chose the average for 15 of 18 questions such as "How was my sugar?".
+- The kinds of periods have to mean the same in the vocabulary and in the description of the tool. A new kind also needs its bounds and its name in the answer.
 - A question can need one more call of the model.

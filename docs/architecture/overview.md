@@ -187,20 +187,21 @@ Each database read is its own short transaction, so no connection is held while 
 |---|---|
 | `service.py` | The flow above |
 | `questions.py`, `vocabulary.py`, `filters.py` | The backend's reading of the period |
-| `periods.py` | The kinds of periods and their bounds |
+| `periods.py`, `period_names.py` | The kinds of periods, their bounds, and their names in a text |
 | `instructions.py`, `tools.py` | What the model is told and can request |
 | `facts.py` | The meaning of a result for the model, and its values in words |
 | `cleaning.py`, `explanations.py`, `wordings.py` | The check of the explanation |
 | `replies.py` | Refusals and clarifications |
+| `errors.py`, `text.py` | Errors that end a question, and what the modules share |
 
 ### Tools
 
 | Tool | Arguments |
 |---|---|
-| `analyze_period` | `metric`: only `average` for now; `period`: a [kind](#periods) and what belongs to it |
+| `analyze_period` | `metric`: `average`, or `not_named` if the question does not say which value it wants; `period`: a [kind](#periods) and what belongs to it |
 | `decline` | `reason`: `other_calculation`, `several_questions`, `part_of_the_time`, `unclear_period`, `medical` or `off_topic` |
 
-- A `decline` is final, also next to an analysis or with an unknown reason. A metric that does not exist is declined as `other_calculation`. The same analysis requested twice counts as one.
+- A `decline` is final, also next to an analysis or with an unknown reason. Any metric but `average` is declined as `other_calculation`. The same analysis requested twice counts as one.
 - The backend does not notice if the model chooses the average for a question about something else, because it does not read this from the words. The answer always says that its value is the average, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many such questions.
 - The backend words every refusal, in Russian if the question has Cyrillic letters and otherwise in English. It says what is available and gives an example.
 
@@ -239,7 +240,7 @@ Each database read is its own short transaction, so no connection is held while 
 
 The backend looks for the period with the wordings in `app/services/assistant/vocabulary.py`:
 
-- Words that say nothing about time are ignored. A question without any word about time is about all data.
+- Words that say nothing about time are ignored. A question without any known word about time is about all data. The backend cannot notice a word about time that is in no list: only the reading of the model stands against it.
 - If a word is left that says something about time, such as "since", "quarter" or "beginning", or a number, the period is not clear. The backend names these words and asks for one exact period. It never uses another period instead.
 - More than one period, and a comparison with a period, are not possible yet. Neither is a limit, as in "was my average above 8?".
 - "Last week" and "на прошлой неделе" are the previous calendar week. "The last week", "за неделю" and "за последнюю неделю" are counted back from now. The same holds for months and years. "За день" is today, "за сутки" the last 24 hours.
@@ -314,17 +315,18 @@ The backend checks the text before it returns it (`app/services/assistant/explan
 | `claims` | "Because of", "normal", "insulin", "not", a sentence without a reference |
 | `language` | Letters of another script, or common words of other languages with Latin letters |
 
-- A value is called by the last such word before it in its sentence, by one directly after it, or by the word for the value before, as in "that is". Each word names one value only, and each such word has to have its value. Only what cannot be calculated from too few measurements can be named without one.
-- What stands without a value, or after the last one in its part of the sentence, can only consist of a few known words. So an addition such as "the average was `{average}`, a sign of tiredness" is rejected whatever its words are. Between two values this is not checked.
+- A value is called by the last such word before it in its sentence, by one directly after it, or by the word for the value before, as in "that is". Each word names one value only, and each such word has to have its value. Only the average can be named without one, if there are too few measurements for it. "The data covers" needs a low **Coverage** that was given.
+- Apart from the names of values and periods, an answer can only consist of a few plain words (`PLAIN_WORD`). So an addition such as "a perfect `{average}`", "part of last week" or "a sign of tiredness" is rejected whatever its words are. The other rules find what can be said wrongly with allowed words, and tell the model more exactly what to change.
 - Periods in words are found with the vocabulary that reads questions, and with Russian months and weeks in any case. Other known words for a time are rejected.
 - If a rule is broken, the model gets its answer back with what is wrong and is asked once to write it again. This uses the same deadline.
 - If the second answer breaks a rule too, the question ends with `502`. Nothing of the rejected answer is returned.
-- What is certain is repaired before the check (`cleaning.py`). Anything that differs stays and is rejected:
+- What is certain is repaired before the check (`cleaning.py`), because the model repeated it after a correction. Everything else stays and is rejected:
   - Formatting such as `**` is left out, because an answer is plain text.
   - A unit that repeats the one of the value directly before it is left out, as in "`{coverage}`%".
   - If the model names the period of the question but leaves out its reference, the reference is added: "In November" becomes "In November (`{period}`)". The model often repeats the words of the question, such as "in the last 48 hours", and did so again after a correction. The name is compared with the period, including its numbers.
-  - A name with a number gives way to the reference, which has the name already: "In the last 7 days (`{period}`)" becomes "In `{period}`".
-- Only references, digits and the inserted values are checked exactly. Everything else depends on known words: an unusual wording can be missed, and a harmless one can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose.
+  - A name with a number gives way to the reference, which has the name already: "In the last 7 days (`{period}`)" becomes "In `{period}`". A preposition that is then doubled is left out.
+  - "In last week" becomes "Last week". About a period counted back from now, "for last week" becomes "for the last week", which is its name.
+- References, digits, the inserted values and the list of plain words are exact. The other rules depend on known words, and a harmless wording can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose.
 
 ### Limits
 
@@ -346,7 +348,7 @@ The backend checks the text before it returns it (`app/services/assistant/explan
 
 After `401`, `422` and `404`:
 
-- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, or the model made the same kind of [mistake](#request-flow) again after its correction. Nothing of the rejected answer is returned, neither text nor `tool_calls`.
+- `502` — the response is unparsable, empty or truncated, the model wrote a tool request that Ollama could not parse, or the model made no usable tool request or explanation, also after its [correction](#request-flow). Nothing of the rejected answer is returned, neither text nor `tool_calls`.
 - `503` — Ollama is unreachable or does not accept a connection within 5 seconds, the model is missing, or Ollama returned another error status.
 - `504` — the question exceeded `ASSISTANT_DEADLINE_SECONDS`.
 

@@ -20,8 +20,16 @@ from app.services.assistant.facts import (
     name_by_reference,
 )
 from app.services.assistant.period_names import is_same, match_named_period
-from app.services.assistant.periods import Period
-from app.services.assistant.text import CYRILLIC, fold
+from app.services.assistant.periods import (
+    CurrentOrPrevious,
+    Dates,
+    LastDays,
+    LastHours,
+    LastMonths,
+    LastWeeks,
+    Period,
+)
+from app.services.assistant.text import CYRILLIC, blank, fold
 from app.services.assistant.vocabulary import TIME_WORDS
 from app.services.assistant.wordings import (
     ADDS_NOTHING,
@@ -44,13 +52,18 @@ from app.services.assistant.wordings import (
     NUMBER_WORDS,
     OF_THE_TIME,
     OUTSIDE,
+    PLAIN_WORD,
     PUNCTUATION,
     REFERENCE,
+    RUSSIAN_UNITS,
     SENTENCE,
     TOO_FEW_REASON,
+    TOO_FEW_WORD,
     UNIT_AFTER_VALUE,
     UNIT_SIGNS,
     VERB_NEXT,
+    WHICH,
+    WORD,
     YES_OR_NO,
     ValueName,
 )
@@ -149,7 +162,7 @@ class _Check:
             if match[1] in facts
         ]
         # Everything below has the same length, so that positions stay the same.
-        self.own_words = REFERENCE.sub(_blank, self.text)
+        self.own_words = REFERENCE.sub(blank, self.text)
         self._leave_out_periods_of_coverage()
         self.names = self._find_names()
         self.sentences = [
@@ -273,7 +286,10 @@ class _Check:
             if label.start() not in used
             and _name_of(label) not in repeatable
             # What cannot be calculated can be named.
-            and not self._only_denies(self._sentence_at(label.start()))
+            and not (
+                _name_of(label) in (ValueName.AVERAGE, ValueName.COVERAGE)
+                and self._says_too_few(self._sentence_at(label.start()))
+            )
             and not self._is_repeated(index, used)
         ]
         return others, unused
@@ -353,9 +369,10 @@ class _Check:
 
     # 4. Every period is the one of the question.
     def _check_periods(self) -> None:
-        if any(not name.is_own for name in self.names) or TIME_WORDS.search(
-            self.without_names
-        ):
+        if any(
+            not name.is_own or WHICH.search(self.own_words, 0, name.start)
+            for name in self.names
+        ) or TIME_WORDS.search(self.without_names):
             self._add(
                 Rule.PERIODS,
                 "Name no time and no period that the question does not have, and call"
@@ -383,13 +400,13 @@ class _Check:
         ):
             self._add(Rule.COMPARISONS, "Do not answer with yes or no")
 
-    # 6. The answer describes the facts and nothing else.
+    # 7. The answer describes the facts and nothing else.
     def _check_claims(self) -> None:
         text = without_labels = self._without_labels()
         for start, end in self.sentences:
-            if self._only_denies((start, end)):
+            if self._says_too_few((start, end)):
                 # "Because there are too few measurements" is the fact itself.
-                sentence = TOO_FEW_REASON.sub(_blank, text[start:end])
+                sentence = TOO_FEW_REASON.sub(blank, text[start:end])
                 text = text[:start] + sentence + text[end:]
         if CLAIMS.search(text):
             self._add(
@@ -407,13 +424,29 @@ class _Check:
                 )
             for added in self._find_additions(without_labels, start, end):
                 self._add(Rule.CLAIMS, f'Leave out "{added}": it states no fact')
-            if NEGATIONS.search(sentence) and not self._only_denies((start, end)):
+            if NEGATIONS.search(sentence) and not self._says_too_few((start, end)):
                 self._add(Rule.CLAIMS, "Do not say what is not so")
+            if others := self._find_other_words(without_labels, start, end):
+                self._add(
+                    Rule.CLAIMS,
+                    f"Leave out these words, or write it more simply: {others}",
+                )
+
+    def _find_other_words(self, words: str, start: int, end: int) -> str:
+        """Find the words that no answer needs, whatever they say."""
+        says_too_few = self._says_too_few((start, end))
+        found = [
+            word[0]
+            for word in WORD.finditer(words, start, end)
+            if not PLAIN_WORD.fullmatch(word[0])
+            and not (says_too_few and TOO_FEW_WORD.fullmatch(word[0]))
+        ]
+        return ", ".join(f'"{word}"' for word in dict.fromkeys(found))
 
     def _find_additions(self, words: str, start: int, end: int) -> Iterator[str]:
         """Find the parts of a sentence that have words of their own but no value."""
         # What cannot be calculated from too few measurements can be named.
-        if self._only_denies((start, end)):
+        if self._says_too_few((start, end)):
             return
         for part in CLAUSE.finditer(self.text, start, end):
             references = [use.end for use in self.uses if part.start() <= use.start]
@@ -422,13 +455,13 @@ class _Check:
             if not ADDS_NOTHING.fullmatch(words, position, part.end()):
                 yield self.own_words[position : part.end()].strip(PUNCTUATION)
 
-    def _only_denies(self, sentence: tuple[int, int]) -> bool:
-        """Tell whether it only says that there are too few measurements."""
+    def _says_too_few(self, sentence: tuple[int, int]) -> bool:
+        """Tell whether it says that there are too few measurements."""
         start, end = sentence
         facts = [use.fact for use in self.uses if start <= use.start < end]
         return any(fact.kind is FactKind.TOO_FEW for fact in facts)
 
-    # 7. In the language of the question.
+    # 8. In the language of the question.
     def _check_language(self) -> None:
         own, other = (CYRILLIC, "Russian") if self.russian else (LATIN, "English")
         letters = LETTER.findall(self.own_words)
@@ -447,10 +480,12 @@ class _Check:
         for use in self.uses:
             if use.fact.kind is not FactKind.COVERAGE:
                 continue
-            if found := COVERED_PERIOD.match(self.own_words, use.end):
+            found = COVERED_PERIOD.match(self.own_words, use.end)
+            # Another unit stays, and is then a period that the question does not have.
+            if found and _unit_of(found) in ("period", _unit_of_period(self.period)):
                 self.own_words = (
                     self.own_words[: use.end]
-                    + _blank(found)
+                    + blank(found)
                     + self.own_words[found.end() :]
                 )
 
@@ -500,10 +535,6 @@ def _normalise(text: str) -> str:
     return re.sub(r"[^\S\n]+", " ", fold(unicodedata.normalize("NFC", text)))
 
 
-def _blank(match: re.Match[str]) -> str:
-    return " " * len(match[0])
-
-
 def _blank_spans(text: str, spans: Iterable[tuple[int, int]]) -> str:
     for start, end in spans:
         text = text[:start] + " " * (end - start) + text[end:]
@@ -512,6 +543,33 @@ def _blank_spans(text: str, spans: Iterable[tuple[int, int]]) -> str:
 
 def _name_of(label: re.Match[str]) -> ValueName:
     return LABEL_NAMES[int((label.lastgroup or "l0")[1:])]
+
+
+def _unit_of(covered: re.Match[str]) -> str:
+    if covered["russian"]:
+        return RUSSIAN_UNITS[covered["russian"].lower()]
+    return covered["english"].lower()
+
+
+def _unit_of_period(period: Period) -> str:
+    """Return what one of it is called, or "period" if it has no such name."""
+    match period:
+        case Dates(start=start, end=end) if start == end:
+            return "day"
+        case LastDays(n=7):
+            return "week"
+        case LastDays(n=1) | LastHours(n=24):
+            return "day"
+        case LastMonths(n=12):
+            return "year"
+        case LastWeeks(n=1) | LastMonths(n=1):
+            return period.kind.removeprefix("last_").removesuffix("s")
+        case LastHours() | LastDays() | LastWeeks() | LastMonths():
+            return "period"
+        case CurrentOrPrevious(kind="today" | "yesterday"):
+            return "day"
+        case _:
+            return period.kind.split("_")[-1]
 
 
 def _describe(fact: Fact) -> str:

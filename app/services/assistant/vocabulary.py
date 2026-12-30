@@ -69,7 +69,7 @@ _ENGLISH_WITHOUT_MAY = "|".join(
 )
 
 _YEAR = r"(?:19|20)[0-9]{2}"
-_RUSSIAN_YEAR = rf"{_YEAR}(?: (?:года|году|год|г)\b)?"
+_RUSSIAN_YEAR = rf"{_YEAR}(?:-?(?:й|го|м))?(?: (?:года|году|год|г)\b)?"
 
 _NUMBERS = {
     word: number
@@ -91,12 +91,23 @@ _NUMBERS = {
         start=1,
     )
     for word in words.split()
+} | {
+    "fourteen": 14,
+    "четырнадцать": 14,
+    "twenty": 20,
+    "двадцать": 20,
+    "thirty": 30,
+    "тридцать": 30,
+    "sixty": 60,
+    "шестьдесят": 60,
+    "ninety": 90,
+    "девяносто": 90,
 }
 _N = rf"[0-9]{{1,9}}|{'|'.join(_NUMBERS)}"
 
 # The kind of period and how many of its units each unit is.
 _UNITS = {
-    "hour": ("last_hours", 1, r"hours?|h|час(?:а|ов)?|ч"),
+    "hour": ("last_hours", 1, r"hours?|hrs?|h|час(?:а|ов)?|ч"),
     "day": ("last_days", 1, r"days?|день|дня|дней|суток"),
     "day_and_night": ("last_hours", 24, r"сутки"),
     "week": ("last_weeks", 1, r"weeks?|недел[юиья]"),
@@ -228,6 +239,7 @@ def _date_patterns() -> list[str]:
         (r"(?:between|между) (?:the )?", r" (?:and|и) (?:the )?"),
         (rf"(?:(?:за|в) |{_IN})(?:the )?", r" ?- ?"),
         (r"за ", r" по "),
+        (r"for (?:the )?", r" (?:to|through) (?:the )?"),
     ]
     patterns = []
     for opening, between in ranges:
@@ -311,6 +323,19 @@ def _calendar_patterns() -> list[tuple[str, str]]:
                         f"{kind}_{unit}",
                     )
                 )
+        if unit != "year":
+            # "С прошлой недели" is left with its "с", which makes it unclear.
+            genitive = {
+                "this": "этой|текущей|этого|текущего",
+                "previous": "прошлой|предыдущей|прошлого|предыдущего",
+            }
+            patterns += [
+                (
+                    rf"(?:в течение )?(?:{adjective}) {calendar}{forms[4]}",
+                    f"{kind}_{unit}",
+                )
+                for kind, adjective in genitive.items()
+            ]
         patterns += [
             (
                 rf"с начала (?:(?:этой|этого|текущей|текущего) )?{calendar}{forms[4]}",
@@ -345,8 +370,9 @@ _FIXED_PATTERNS = [
         "all_data",
     ),
     (
-        r"(?:(?:сегодня|этой|прошлой|минувшей|сегодняшней) )?ночью"
-        r"|за (?:(?:эту|прошлую|минувшую|сегодняшнюю) )?ночь"
+        r"ночью сегодня|(?:(?:сегодня|этой|прошлой|минувшей|сегодняшней) )?ночью"
+        r"|за ночь"
+        r"|(?:за|в) (?:эту|прошлую|минувшую|сегодняшнюю|последнюю) ночь"
         r"|(?:(?:during|for) )?last night",
         "night",
     ),
@@ -387,7 +413,8 @@ PERIODS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], dict[str, Any]]]]
             lambda _: {"kind": "last_months", "n": 6},
         ),
         (
-            rf"(?:(?:за|в) )?последн(?:ие|их|ий|юю|яя) (?:(?P<n>{_N}) ?)?(?:{_UNIT})",
+            r"(?:(?:за|в|в течение) )?последн(?:ие|их|ий|юю|яя|ей|его)"
+            rf" (?:(?P<n>{_N}) ?)?(?:{_UNIT})",
             _read_last,
         ),
         (
@@ -403,7 +430,8 @@ PERIODS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], dict[str, Any]]]]
         ),
         # Also a verb, so it needs a preposition or its capital letter.
         (
-            rf"(?:{_IN[:-1]}may(?! (?:i|we|you)\b)|(?-i:May(?! (?:I|we|you)\b)))"
+            rf"(?:{_IN[:-1]}may(?! (?:i|we|you)\b)|(?-i:May(?! (?:I|we|you)\b))"
+            rf"|may(?=,? (?:of )?{_YEAR}))"
             rf"{_MONTH_YEAR}",
             lambda match: {
                 "kind": "month",
@@ -412,14 +440,18 @@ PERIODS: list[tuple[re.Pattern[str], Callable[[re.Match[str]], dict[str, Any]]]]
             },
         ),
         (
-            rf"(?:(?:(?:в|за) |{_IN})(?:the year )?(?P<year_number>{_YEAR})"
-            rf"(?: (?:году|год|г)\b)?)",
+            rf"(?:(?:(?:в|за) |{_IN})(?:the year )?"
+            rf"(?P<year_number>{_RUSSIAN_YEAR}))",
             _read_year,
         ),
         (rf"(?:с|со) (?P<year_number>{_YEAR}) годом", _read_year),
         # After the years, because of "за 2025 год".
         (rf"(?:за|for|over|within|during) (?P<n>{_N}) ?(?:{_UNIT})", _read_last),
         (rf"(?:за|(?:for|over) (?:an?|the)) (?:{_UNIT})", _read_last),
+        (
+            rf"в течение (?=недели|месяца|года)(?:{_UNIT})",
+            _read_last,
+        ),
     ]
 ]
 
@@ -449,6 +481,8 @@ _TIMES = (
     r"|позавчера|понедельник\w*|вторник\w*|сред[уы]|четверг\w*|пятниц\w*|суббот\w*"
     r"|воскресен\w*|выходн\w+|будн\w+|утр\w+|ноч\w+|вечер\w*|зим\w+|весн\w+|летом"
     r"|осен\w+|недавн\w+|раньше|ранее|назад|полгода|квартал\w*"
+    r"|semester\w*|trimester\w*|eve|полмесяца|полдня|полугод\w+|полнедели|декад\w+"
+    r"|семестр\w*|триместр\w*|янв|фев|мар|апр|авг|сент?|окт|нояб?|дек"
 )
 TIME_WORDS = words(_TIMES)
 # In a question these can change the period as well. An answer may have some of them,
@@ -457,9 +491,15 @@ DOUBTFUL_WORDS = words(
     rf"{_TIMES}|last|past|previous|prior|next|current\w*|right now|now|lately|first"
     r"|mid|half|quarter\w*|q[1-4]|couple|several|each|every|per(?! lit)|since|while"
     r"|when(?:ever)?|during|without|onwards?|[mywq]td|christmas|easter|birthday\w*"
-    r"|vacations?|trips?|seasons?"
+    r"|vacations?|trips?|seasons?|term|fall|ramadan|thanksgiving|h[12]"
+    # An open bound, a part or an exclusion.
+    r"|starting|beyond|forwards?|present|parts?|portions?|rest|remain\w+|thirds?"
+    r"|fractions?|bulk|ignoring|counting|outside|minus|skipping"
+    r"|omitting|leaving|other than|aside"
     r"|последн\w+|прошл\w+|прошедш\w+|предыдущ\w+|позапрошл\w+|следующ\w+|текущ\w+"
     r"|нынешн\w+|настоящ\w+|сейчас|перв\w+|половин\w*|пар[аыуе]|нескольк\w+|кажд\w+"
     r"|пока|когда|если|без|между|с тех пор|во время|рождеств\w*|пасх\w+|каникул\w*"
-    r"|поездк\w+|лет[оау]|сезон\w*"
+    r"|поездк\w+|лет[оау]|сезон\w*|рамадан\w*"
+    r"|далее|дальше|позже|позднее|начиная|част(?:ь|и|ью)|остат\w+|осталь?н\w+"
+    r"|трет(?:ь|и|ью)|четверт(?:ь|и|ью)|исключени\w+|считая|помимо|вычет\w*|вне"
 )

@@ -22,7 +22,7 @@ from app.services.assistant.periods import (
     Period,
     WholeYear,
 )
-from app.services.assistant.text import fold
+from app.services.assistant.text import fold_dashes
 
 # "*" and "`" are formatting, and the answer is plain text. What is in braces stays: a
 # malformed reference must not become a right one.
@@ -52,13 +52,10 @@ _NEEDLESS_IN = re.compile(
     r"(?= \(\{period\}\)| (?:night|week|month|year)\b)",
     re.IGNORECASE,
 )
-# "For last week" about the last 7 days. It gives way to the reference as well.
-_SHORT_NAMES = {
-    LastDays(kind="last_days", n=7): "previous_week",
-    LastWeeks(kind="last_weeks", n=1): "previous_week",
-    LastMonths(kind="last_months", n=1): "previous_month",
-    LastMonths(kind="last_months", n=12): "previous_year",
-}
+# "For last week" about the last 7 days, which is another period without "the". It gives
+# way to the reference as well.
+_SHORT_NAME = re.compile(r"\b(for|over|in) (?=last (?:week|month|year)\b)", re.I)
+_COUNTED_BACK = LastDays | LastWeeks | LastMonths
 
 
 def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
@@ -79,6 +76,8 @@ def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
 
     text = _FORMATTING.sub(lambda match: match["braces"] or "", text)
     text = _REPEATED_UNIT.sub(without_unit, text)
+    if isinstance(period, _COUNTED_BACK):
+        text = _SHORT_NAME.sub(r"\1 the ", text)
     if FactKind.PERIOD in facts and _DATES not in text:
         text = _add_dates(text, period)
     if is_named_by_reference(period):
@@ -100,10 +99,10 @@ def _leave_out_first(match: re.Match[str]) -> str:
 
 def _add_dates(text: str, period: Period) -> str:
     """Write "in November ({period})" for "in November"."""
-    folded = re.sub("[‒–—]", "-", fold(text))
+    folded = fold_dashes(text)
     for word in _WORD.finditer(folded):
         found = match_named_period(folded, word.start())
-        if found is None or not _names(found[0], period):
+        if found is None or not _is_own(found[0], period):
             continue
 
         # The point can belong to "Nov." as well as to the sentence.
@@ -118,7 +117,7 @@ def _add_dates(text: str, period: Period) -> str:
 
 def _leave_out_name(text: str, period: Period, *, russian: bool) -> str:
     """Write "in {period}" for "in the last 7 days ({period})"."""
-    folded = re.sub("[‒–—]", "-", fold(text))
+    folded = fold_dashes(text)
     parts = []
     position = 0
     for match in re.finditer(r" \(\{period\}\)", text):
@@ -144,13 +143,11 @@ def _find_name(text: str, start: int, end: int, period: Period) -> int | None:
     """Return where the name of the period begins that ends there."""
     for word in _BEGINNING.finditer(text, start, end):
         found = match_named_period(text, word.start())
-        if found and found[1] == end and _names(found[0], period):
+        if found and found[1] == end and _is_own(found[0], period):
             return word.start()
 
     return None
 
 
-def _names(named: Period | None, period: Period) -> bool:
-    if named is None:
-        return False
-    return is_same(named, period) or named.kind == _SHORT_NAMES.get(period)
+def _is_own(named: Period | None, period: Period) -> bool:
+    return named is not None and is_same(named, period)

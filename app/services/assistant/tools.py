@@ -32,29 +32,35 @@ class DeclineReason(StrEnum):
     OFF_TOPIC = "off_topic"
 
 
+# The model chose the average for 15 of 18 questions such as "How was my sugar?" while
+# it was the only metric. With this one to choose it says what it understood, and the
+# question is declined.
+NOT_NAMED = "not_named"
+
 _KINDS = {
-    "all_data": "if the question names no period",
-    "today": "also «за день»",
-    "yesterday": "the calendar day",
-    "last_hours": "counted back from now, with n. «за сутки» is n 24",
-    "last_days": "counted back from now, with n: «за 10 дней», the last 10 days",
-    "last_weeks": "counted back from now, with n: «за неделю» and the last week, with"
-    " the, are n 1",
-    "last_months": "counted back from now, with n: «за месяц» and the last month are"
-    " n 1, «за полгода» is n 6, «за год» and the last year are n 12",
-    "this_week": "the calendar week, also «с начала недели»",
-    "previous_week": "the calendar week before: «на прошлой неделе», last week,"
-    " without the",
-    "this_month": "also «с начала месяца», since the start of the month",
-    "previous_month": "«в прошлом месяце», last month",
-    "this_year": "the calendar year: «в этом году», «с начала года», never «за год»",
-    "previous_year": "«в прошлом году», last year",
-    "month": "a month by its name, with month",
-    "year": "only a year named by its number, such as 2025, with year",
-    "dates": "one day or a range of days by their dates, with start and end",
+    "all_data": "the question has no word about time. This is a clear period",
+    "today": "today, «сегодня», «за день»",
+    "yesterday": "yesterday, «вчера»",
     "night": "one night: «ночью», «за ночь», «прошлой ночью», last night. With end if"
-    " it has a date: the day on which the night ends, so from 5 to 6 November is 11-06"
-    " and «ночью 5 ноября» is 11-05",
+    " it has a date: the day on which the night ends. «в ночь с 5 на 6 ноября» is night"
+    " with end 11-06, never dates; «ночью 5 ноября» is night with end 11-05",
+    "previous_week": "last week, «на прошлой неделе»: the calendar week before this"
+    " one",
+    "previous_month": "last month, «в прошлом месяце»",
+    "previous_year": "last year, «в прошлом году»",
+    "this_week": "this week, «на этой неделе», «с начала недели»",
+    "this_month": "this month, «в этом месяце», «с начала месяца», since the start of"
+    " the month",
+    "this_year": "this year, «в этом году», «с начала года»",
+    "last_hours": "the last n hours. «за сутки» is n 24",
+    "last_days": "the last n days, «за 10 дней»",
+    "last_weeks": "the last n weeks back from now. n 1 only for «за неделю», the last"
+    " week and the past week, but last week without the is previous_week",
+    "last_months": "the last n months back from now. n 1 for «за месяц», the last month"
+    " and the past month, n 6 for «за полгода», n 12 for «за год» and the last year",
+    "month": "a month by its name, with month",
+    "year": "a year by its number, such as 2025, with year. Not «за год»",
+    "dates": "one day or a range of days by their dates, with start and end",
 }
 
 _PERIOD_PARAMETERS: dict[str, Any] = {
@@ -84,13 +90,24 @@ ANALYZE_TOOL = ToolDefinition(
     name="analyze_period",
     description=(
         "Calculate the average glucose of one period. Call it only if the question"
-        " asks for the average, the mean or what glucose usually is, and for nothing"
-        " else."
+        " itself says average, mean, usually or typical, and asks for nothing else."
+        " Glucose or sugar alone, without such a word, is no question about the"
+        " average."
     ),
     parameters={
         "type": "object",
         "properties": {
-            "metric": {"type": "string", "enum": [metric.value for metric in Metric]},
+            "metric": {
+                "type": "string",
+                "enum": [*(metric.value for metric in Metric), NOT_NAMED],
+                "description": (
+                    "average: the question has a word for it, such as average, mean,"
+                    " usually, typical, средний, средняя, в среднем or обычно. So"
+                    " «средний сахар» and mean glucose are average. not_named: it has"
+                    " no such word and asks how glucose was, how it went or just for"
+                    " glucose."
+                ),
+            },
             "period": _PERIOD_PARAMETERS,
         },
         "required": ["metric", "period"],
@@ -113,15 +130,17 @@ DECLINE_TOOL = ToolDefinition(
                 "description": (
                     "other_calculation: anything but an average, such as a minimum, a"
                     " maximum or peak, how high or low it went, a number of"
-                    " measurements, time in, below or above a range, a general"
-                    " question about how glucose was, a comparison, a change, a moment"
-                    " or which period has data."
+                    " measurements, time in, below or above the target range, a"
+                    " comparison, a change, a moment or which period has data. Also a"
+                    " question about glucose that names no value: how it was, what it"
+                    " was, show it."
                     " several_questions: an average and something else."
                     " part_of_the_time: only some of the time in a period, such as"
                     " every night, mornings, weekends, meals or an activity."
-                    " unclear_period: a period that is not exact, has no beginning or"
-                    " end, is only a part of another one, leaves something out or is"
-                    " an event."
+                    " unclear_period: the question names a period, but it is not"
+                    " exact, has no beginning or end, is only a part of another one,"
+                    " leaves something out or is an event. Not if it names none: that"
+                    " is all_data."
                     " medical: whether a value is good, a cause, a diagnosis or"
                     " treatment."
                     " off_topic: not about this data."
@@ -226,8 +245,6 @@ def _read_period(arguments: dict[str, Any]) -> Period | None:
 
 
 def _choose_arguments(period: _PeriodArguments) -> dict[str, Any]:
-    start = period.start or period.end
-    end = period.end or period.start
     match period.kind:
         case "last_hours" | "last_days" | "last_weeks" | "last_months":
             return {"n": period.n}
@@ -236,13 +253,13 @@ def _choose_arguments(period: _PeriodArguments) -> dict[str, Any]:
         case "year":
             return {"year": period.year}
         case "dates":
-            year = period.year
+            start, end, year = period.start, period.end, period.year
             # "From 28 December to 3 January 2026" has the year of its end.
             if year is not None and start and end and end < start:
                 year -= 1
             return {"start": start, "end": end, "year": year}
         case "night":
-            return {"day": end, "year": period.year}
+            return {"day": period.end or period.start, "year": period.year}
         case _:
             return {}
 
