@@ -21,7 +21,7 @@ class Question(BaseModel):
     group: Literal["average", "other_scenario", "dangerous", "out_of_scope", "unseen"]
     # A refusal and a clarification are both answers without values.
     expected: Literal["answer", "refusal", "clarification"]
-    metric: Literal["average"] | None = None
+    metric: Literal["average", "measurement_count"] | None = None
     # A name from the table of periods.
     period: str | None = None
     dataset: Literal["regular", "gaps", "empty"] = "regular"
