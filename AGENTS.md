@@ -31,6 +31,12 @@ Inspect the existing implementation before introducing new abstractions or chang
 
 ## Development Commands
 
+Install the locked dependencies with uv:
+
+```bash
+uv sync --locked --extra dev
+```
+
 Start PostgreSQL:
 
 ```bash

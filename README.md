@@ -101,7 +101,7 @@ GitHub Actions runs these checks on every Pull Request and on every push to `mai
 
 ### Dependencies
 
-`pyproject.toml` lists the dependencies and `uv.lock` records the exact versions. CI installs only what is in `uv.lock` and fails if the two do not match, so commit them together.
+`pyproject.toml` lists the dependencies and `uv.lock` records the exact versions. CI installs the versions from `uv.lock` and fails if the two files do not match, so commit them together.
 
 - **Add or remove a dependency:** edit `pyproject.toml`, then run `uv lock`. The other versions stay as they are.
 - **Update one dependency:** `uv lock --upgrade-package fastapi`.
