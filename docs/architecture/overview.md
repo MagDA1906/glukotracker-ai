@@ -330,7 +330,7 @@ The backend checks the text before it returns it (`app/services/assistant/explan
   - If the model names the period of the question but leaves out its reference, the reference is added: "In November" becomes "In November (`{period}`)". The model often repeats the words of the question, such as "in the last 48 hours", and did so again after a correction. The name is compared with the period, including its numbers.
   - A name with a number gives way to the reference, which has the name already: "In the last 7 days (`{period}`)" becomes "In `{period}`". A preposition that is then doubled is left out.
   - The name of a kind, such as `past_months`, gives way to the reference too. After `{too_few}` and `{measurement_count}`, which are "2 measurements", another noun such as "measurements" or "readings" is left out. So is «всего» directly before the second, because it can mean "only".
-  - "In last week" becomes "Last week". About a period counted back from now, "for last week" becomes "for the last week", which is its name.
+  - "In last week" becomes "Last week". About a period counted back from now, "for last week" becomes "for the last week", which is its name, and «за прошлый месяц» becomes «за последний месяц».
 - References, digits, the inserted values and the list of plain words are exact. The other rules depend on known words, and a harmless wording can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose.
 
 ### Limits
