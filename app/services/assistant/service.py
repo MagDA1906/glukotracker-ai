@@ -55,6 +55,7 @@ from app.services.assistant.tools import (
     ToolCall,
     describe_arguments,
     describe_average,
+    describe_count,
     read_choice,
 )
 
@@ -280,6 +281,11 @@ class AssistantService:
         user_id: UUID,
         timezone: ZoneInfo,
     ) -> ToolCall:
+        """Calculate the metric.
+
+        The number of measurements needs no Coverage and no least number of them: both
+        are about how reliable an average is.
+        """
         started = time.monotonic()
         statistics = calculate_statistics([])
         coverage = None
@@ -292,28 +298,35 @@ class AssistantService:
                     start=interval.start,
                     end=interval.end,
                 )
-                target_range = TargetRange()
-                time_in_range = await self.analytics.get_time_in_range(
-                    dataset_id=dataset_id,
-                    user_id=user_id,
-                    start=interval.start,
-                    end=interval.end,
-                    # The Coverage does not depend on them.
-                    lower_bound=target_range.lower_bound,
-                    upper_bound=target_range.upper_bound,
-                )
-                coverage = time_in_range.coverage_percentage
+                if metric is Metric.AVERAGE:
+                    target_range = TargetRange()
+                    time_in_range = await self.analytics.get_time_in_range(
+                        dataset_id=dataset_id,
+                        user_id=user_id,
+                        start=interval.start,
+                        end=interval.end,
+                        # The Coverage does not depend on them.
+                        lower_bound=target_range.lower_bound,
+                        upper_bound=target_range.upper_bound,
+                    )
+                    coverage = time_in_range.coverage_percentage
 
-        tool_call = ToolCall(
-            name=ANALYZE_TOOL.name,
-            arguments=describe_arguments(metric, period, interval, timezone),
-            result=describe_average(
+        if metric is Metric.MEASUREMENT_COUNT:
+            result = describe_count(
+                interval=interval, count=statistics.count, timezone=timezone
+            )
+        else:
+            result = describe_average(
                 interval=interval,
                 average=statistics.mean,
                 count=statistics.count,
                 coverage=coverage,
                 timezone=timezone,
-            ),
+            )
+        tool_call = ToolCall(
+            name=ANALYZE_TOOL.name,
+            arguments=describe_arguments(metric, period, interval, timezone),
+            result=result,
         )
         logger.info(
             "Tool finished: name=%s duration=%.2fs",

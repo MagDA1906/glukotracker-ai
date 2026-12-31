@@ -13,8 +13,8 @@ values into your answer.
 First, call exactly one tool, once. Understand free and colloquial wordings.
 
 - Call analyze_period if the question asks for the average of one period in its own \
-words: average, mean, or what glucose usually is. The average is the only calculation \
-there is.
+words (average, mean, or what glucose usually is), or for how many measurements there \
+are in it. These are the only calculations there are.
 - A question about glucose that does not say which value it wants, such as "How was my \
 sugar?" or "Show my glucose", does not ask for the average: call decline with \
 other_calculation. Never choose the average for the user.
@@ -31,6 +31,7 @@ value belongs, and the backend puts the value with its unit there.
 - Write one or two short, natural sentences in plain text. Use every reference that \
 you were given, exactly as it is written, and no other.
 - Say directly before {average} that it is the average.
+- {measurement_count} has the word for measurements already.
 - If you were given {coverage}, add a sentence that the data covers only this share of \
 the period.
 - Name the period once, as its fact tells you to.

@@ -17,11 +17,13 @@ _MAX_LENGTH = 40
 type _Text = tuple[str, str]
 
 # Everything is in Russian and in English.
-_ONLY_AVERAGE: _Text = (
-    " Пока я умею считать только среднее за один период. Спросите, например: «какой был"
-    " средний сахар на прошлой неделе?»",
-    " For now I can only calculate the average of one period. Ask, for example: what"
-    " was my average glucose last week?",
+_AVAILABLE: _Text = (
+    " Пока я умею считать за один период только среднее и число всех измерений."
+    " Спросите, например: «какой был средний сахар на прошлой неделе?» или «сколько"
+    " измерений было вчера?»",
+    " For now I can only calculate the average and the number of all measurements of"
+    " one period. Ask, for example: what was my average glucose last week? Or: how many"
+    " measurements were there yesterday?",
 )
 _PERIODS: _Text = (
     " Назовите один точный период, например: «вчера», «за 10 дней», «на прошлой"
@@ -37,14 +39,14 @@ _DOCTOR: _Text = (
 _DECLINED: dict[DeclineReason, tuple[_Text, ...]] = {
     DeclineReason.OTHER_CALCULATION: (
         ("Такой расчёт пока недоступен.", "This calculation is not available yet."),
-        _ONLY_AVERAGE,
+        _AVAILABLE,
     ),
     DeclineReason.SEVERAL_QUESTIONS: (
         (
             "Здесь несколько вопросов сразу, а ответить я могу только на один.",
             "These are several questions at once, and I can only answer one.",
         ),
-        _ONLY_AVERAGE,
+        _AVAILABLE,
     ),
     DeclineReason.PART_OF_THE_TIME: (
         (
@@ -54,7 +56,7 @@ _DECLINED: dict[DeclineReason, tuple[_Text, ...]] = {
             " activities, and a value for the whole period would answer another"
             " question.",
         ),
-        _ONLY_AVERAGE,
+        _AVAILABLE,
         # The question can also be about a dose before dinner.
         _DOCTOR,
     ),
@@ -73,14 +75,14 @@ _DECLINED: dict[DeclineReason, tuple[_Text, ...]] = {
             "I do not judge values, name causes or give advice on treatment: please ask"
             " your doctor.",
         ),
-        _ONLY_AVERAGE,
+        _AVAILABLE,
     ),
     DeclineReason.OFF_TOPIC: (
         (
             "Этот вопрос не о ваших измерениях глюкозы.",
             "This question is not about your glucose measurements.",
         ),
-        _ONLY_AVERAGE,
+        _AVAILABLE,
     ),
 }
 _SEVERAL_PERIODS: _Text = (
@@ -88,9 +90,10 @@ _SEVERAL_PERIODS: _Text = (
     "I can only answer about one period, and cannot compare it with another one yet.",
 )
 _OWN_LIMITS: _Text = (
-    "Сравнить среднее с пределом пока нельзя. Спросите само среднее, без предела.",
-    "An average cannot be compared with a limit yet. Ask for the average itself,"
-    " without a limit.",
+    "Предел в вопросе пока учесть нельзя: ни сравнить с ним среднее, ни отобрать по"
+    " нему измерения. Спросите без предела.",
+    "A limit cannot be used yet, neither to compare an average with it nor to select"
+    " measurements by it. Ask without one.",
 )
 _NO_SUCH_PERIOD: _Text = (
     "Такого периода нет: даты не существует, он ещё не начался или начался слишком"
@@ -112,7 +115,7 @@ def word_question_error(error: QuestionError | PeriodError, *, russian: bool) ->
         case SeveralPeriodsError():
             return _join(_SEVERAL_PERIODS, _PERIODS, russian=russian)
         case OwnLimitsError():
-            return _join(_OWN_LIMITS, _ONLY_AVERAGE, russian=russian)
+            return _join(_OWN_LIMITS, _AVAILABLE, russian=russian)
         case NotUnderstoodError(parts=parts):
             return _join(_quote(parts), _PERIODS, russian=russian)
         case _:

@@ -32,10 +32,14 @@ _FORMATTING = re.compile(
 _REPEATED_UNIT = re.compile(
     r"\{(?P<name>[a-z_]+)\}(?P<unit> ?(?:%|mmol/L|ммоль/л))(?!\w)"
 )
-# {too_few} is "2 measurements", but the model wrote "{too_few} measurements" and, as if
-# it was a share, "{too_few} of the period".
+# Both numbers have their noun, as in "2 measurements". But the model wrote it again,
+# also as "readings", and "{too_few} of the period", as if it was a share.
 _NEEDLESS_AFTER_COUNT = re.compile(
-    rf"(?<={{{FactKind.TOO_FEW}}})(?: (?:measurements?|измерени[йяе])(?!\w))?"
+    rf"(?:(?<={{{FactKind.TOO_FEW}}})|(?<={{{FactKind.MEASUREMENT_COUNT}}}))"
+    r"(?: (?:(?:blood )?(?:glucose |sugar )?"
+    r"(?:measurements?|readings?|records?|entries|tests?|checks?|data points?|values?)"
+    r"|(?:измерени[йяе]|замер(?:ов|а)?|показани[йяе]|запис(?:ей|и|ь)|значени[йяе]"
+    r"|данных)(?: о (?:глюкозе|сахаре))?)(?!\w))?"
     r"(?: (?:of|in|for) the period(?!\w)| периода(?!\w))?",
     re.IGNORECASE,
 )

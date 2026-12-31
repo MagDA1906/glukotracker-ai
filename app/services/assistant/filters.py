@@ -1,4 +1,4 @@
-"""Recognises questions about only some of the time in a period."""
+"""Recognises questions about only some of the time or of the measurements."""
 
 import re
 
@@ -67,6 +67,43 @@ _ACTIVITY = (
 _PART_OF_TIME = re.compile(
     "|".join(_PART_OF_DAY + _DAYS_OF_WEEK + _ACTIVITY), re.IGNORECASE
 )
+
+
+# With these a question is not about how many measurements there are, whatever the model
+# understood: it chose the number of all of them for "How often do I test?". The list
+# only takes answers away, so it never decides what is asked. Like the one above it is
+# not complete. Days and "per day" are not needed here, because no period has them.
+_NOT_ALL_MEASUREMENTS = re.compile(
+    r"\b(?:"
+    # Selected by their value.
+    r"high\w*|low|lows|lower|lowest|above|below|under|range|target\w*|limits?"
+    r"|normal\w*|elevated|good(?! (?:morning|afternoon|evening|day))|bad"
+    r"|hypo\w*|hyper\w*|spik\w+|peak\w*|drop\w*|fell|rose"
+    r"|critical\w*|dangerous\w*"
+    r"|выше|ниже|высок\w*|низк\w*|повышен\w*|понижен\w*|норм\w*|ненормальн\w*"
+    r"|диапазон\w*|целев\w*|предел\w*|гипо\w*|гипер\w*|хорош(?!о\b)\w*|плох\w*|скач\w*"
+    r"|подскак\w*|пад(?:ал|ен)\w*|упал\w*|подним\w*|поднял\w*|превы[сш]\w*|пик\w*"
+    r"|опасн\w*|критич\w*"
+    # By something else.
+    r"|different|distinct|unique|consecutive|разн\w*|уникальн\w*|подряд"
+    # Those that are not there, or should be.
+    r"|miss\w*|skip\w*|gaps?|enough|should|must|do i need"
+    r"|пропу(?:ск|щ|ст)\w*|нехват\w*|достаточн\w*|должн\w*|следует"
+    r"|сколько (?:\w+ )?(?:нужно|надо)|(?:нужно|надо) (?:с?делать|мерить|измерять)"
+    # How often, and compared.
+    r"|often|frequen\w+|usual\w*|typical\w*|normally|more|most|less|least|fewer"
+    r"|част(?:о|от\w*)|чаще|реже|обычн\w*|больше|меньше|более|менее"
+    # Another value too, or instead.
+    r"|average\w*|mean|minim\w*|maxim\w*"
+    r"|средн\w*|усредн\w*|миним\w*|максим\w*"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def names_some_measurements(text: str) -> bool:
+    """Tell whether it cannot be about the number of all measurements of a period."""
+    return _NOT_ALL_MEASUREMENTS.search(text) is not None
 
 
 def names_part_of_time(text: str) -> bool:

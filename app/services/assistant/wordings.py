@@ -111,6 +111,8 @@ TOO_FEW = _words(
     r"too few|not enough|no average can|insufficient|cannot|can't|could ?n[o']t"
     r"|недостаточно|слишком мало|нельзя|невозможно|не (?:удалось|может|могут)"
 )
+# Right for a low Coverage, but a judgement of a number of measurements.
+ONLY = _words(r"only|just|merely|только|лишь")
 WORD = re.compile(r"[^\W\d_]+(?:[-'][^\W\d_]+)*")
 # What the dates of a period can follow besides its name.
 BEFORE_DATES = _words(

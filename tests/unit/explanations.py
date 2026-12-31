@@ -11,7 +11,7 @@ from app.services.assistant.facts import Fact, build_facts
 from app.services.assistant.periods import compute_interval
 from app.services.assistant.questions import read_period
 from app.services.assistant.text import is_russian
-from app.services.assistant.tools import describe_average
+from app.services.assistant.tools import Metric, describe_average, describe_count
 
 # A Tuesday.
 NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
@@ -22,6 +22,7 @@ DATA_RANGE = DataRange(
 
 def facts_of(
     question: str,
+    metric: Metric = Metric.AVERAGE,
     *,
     average: str = "7.3",
     count: int = 8640,
@@ -33,13 +34,16 @@ def facts_of(
     period = read_period(question)
     zone = ZoneInfo(timezone)
     interval = compute_interval(period, now=now, timezone=zone, data_range=DATA_RANGE)
-    result = describe_average(
-        interval=interval,
-        average=Decimal(average),
-        count=count,
-        coverage=Decimal(coverage),
-        timezone=zone,
-    )
+    if metric is Metric.MEASUREMENT_COUNT:
+        result = describe_count(interval=interval, count=count, timezone=zone)
+    else:
+        result = describe_average(
+            interval=interval,
+            average=Decimal(average),
+            count=count,
+            coverage=Decimal(coverage),
+            timezone=zone,
+        )
     return build_facts(
         result,
         period=period,

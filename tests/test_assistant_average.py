@@ -634,7 +634,7 @@ async def test_an_average_without_a_quote_can_be_requested_again(
     response = await ask(client, dataset_id, question="My average")
 
     assert len(response.json()["tool_calls"]) == 1
-    assert "metric_words is empty" in str(provider.calls[1][0][-1])
+    assert "metric_words do not show" in str(provider.calls[1][0][-1])
 
 
 @pytest.mark.anyio
@@ -752,8 +752,8 @@ async def test_whatever_else_is_requested_a_refusal_leaves_no_values(
         ("What was my average since November?", ['"since"', "one exact period"]),
         ("Средний сахар в октябре и ноябре", ["только про один период"]),
         ("Is my average higher than in November?", ["only answer about one period"]),
-        ("Средний сахар за ноябрь выше 8?", ["с пределом", "среднее"]),
-        ("Was my average above 8?", ["with a limit", "average"]),
+        ("Средний сахар за ноябрь выше 8?", ["Предел", "без предела"]),
+        ("Was my average above 8?", ["limit", "without one"]),
         ("Средний сахар по ночам за ноябрь", ["по времени суток", "к врачу"]),
         ("My average on weekends", ["by time of day", "your doctor"]),
         ("My average on 29 February 2025", ["There is no such period"]),
@@ -907,7 +907,11 @@ async def test_parameters_name_every_kind_of_period(
 
     [(_, [analysis, _])] = provider.calls
     parameters: dict[str, Any] = analysis.parameters["properties"]
-    assert parameters["metric"]["enum"] == ["average", "not_named"]
+    assert parameters["metric"]["enum"] == [
+        "average",
+        "measurement_count",
+        "not_named",
+    ]
     kinds: Sequence[str] = parameters["period"]["properties"]["kind"]["enum"]
     assert set(kinds) == {
         *("all_data", "today", "yesterday", "night", "month", "year", "dates"),
