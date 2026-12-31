@@ -74,8 +74,7 @@ LABEL = re.compile(
 )
 # Between a value and what it is called after it.
 AFTER_VALUE = re.compile(
-    r"[\s,)–—-]*(?:of the time[\s,–—-]*(?:(?:you|(?:your )?glucose) (?:was|were) )?"
-    r"|времени[\s,–—-]*(?:вы (?:были|находились) )?)?"
+    r"[\s,)–—-]*"
     r"(?:of the (?:period|month|week|year|day) )?"
     r"(?:(?:was|is|were|the|your|это|был[аио]?|ваш\w*)\s+)*",
     re.IGNORECASE,
