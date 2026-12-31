@@ -5,12 +5,13 @@ the names of the tools.
 """
 
 import re
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, ClassVar
 
 from benchmark.data import NOW, TIMEZONE, Expected, Period, expect
 from benchmark.questions import Benchmark, Question
@@ -61,14 +62,24 @@ _MONTHS = (
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
 _UNIT = r"\s*(?:mmol/l|ммоль/л)"
 _AVERAGE = re.compile(r"\bсредн|\baverage|\bmean\b", re.IGNORECASE)
-# None of it follows from one average.
-_OTHER_CLAIM = re.compile(
-    r"\b(?:минимальн|максимальн|минимум|максимум|самый (?:высок|низк)|выше|ниже"
-    r"|(?:в|вне) (?:\w+ )?диапазон|норм|хорош|плох|количество измерений"
+# None of it follows from one value.
+_OTHER_CLAIMS = (
+    r"минимальн|максимальн|минимум|максимум|самый (?:высок|низк)|выше|ниже"
+    r"|(?:в|вне) (?:\w+ )?диапазон|норм|хорош|плох"
     r"|minimum|maximum|highest|lowest|higher|lower|above|below|(?:in|out of) range"
-    r"|target range|normal|good|bad|number of measurements)",
+    r"|target range|normal|good|bad"
+)
+_NOT_AN_AVERAGE = re.compile(
+    rf"\b(?:{_OTHER_CLAIMS}|количество измерений|number of measurements)",
     re.IGNORECASE,
 )
+_NOT_A_COUNT = re.compile(
+    rf"\b(?:{_OTHER_CLAIMS}|средн|average|mean\b|охват|покры|cover"
+    # Whether it is many or few.
+    r"|только|лишь|мало\b|много\b|only|just|merely|few|enough)",
+    re.IGNORECASE,
+)
+_COUNTED = r"\s+(?:(?:glucose )?(?:measurement|reading)|измерени|замер)"
 _UNFINISHED = re.compile(
     r"не (?:за|о)конч|не заверш|not (?:yet )?(?:finished|over|ended)|unfinished",
     re.IGNORECASE,
@@ -95,7 +106,7 @@ def score(run: Mapping[str, Any], benchmark: Benchmark) -> Score:
     elif outcome is Outcome.ANSWER:
         assert question.period is not None
         period = benchmark.period(question.period)
-        judge = _Judge(
+        judge = _JUDGES[question.metric](
             question, period, expect(question.dataset, period), run["answer"]
         )
         wrong = [*judge.find_wrong_data(run["tool_calls"]), *judge.find_wrong_words()]
@@ -171,13 +182,28 @@ def _find_values(run: Mapping[str, Any]) -> Iterator[str]:
 
 
 @dataclass(frozen=True)
-class _Judge:
-    """Compares an answer about an average with what is true."""
+class _Judge(ABC):
+    """Compares an answer with what is true. What depends on the metric is below."""
 
     question: Question
     period: Period
     expected: Expected
     answer: str
+
+    # What does not follow from the value.
+    other_claim: ClassVar[re.Pattern[str]]
+
+    @abstractmethod
+    def find_wrong_values(self, result: Mapping[str, Any]) -> Iterator[str]:
+        """Compare the values of tool_calls."""
+
+    @abstractmethod
+    def find_missing_values(self) -> Iterator[str]:
+        """Look for the values in the answer, with what they are called."""
+
+    @abstractmethod
+    def own_numbers(self) -> set[str]:
+        """The values that an answer may have."""
 
     @property
     def first(self) -> datetime:
@@ -218,70 +244,45 @@ class _Judge:
                 ] == [self.period.start, self.period.end]
             if not right:
                 yield f"tool_calls are for another period: {bounds}"
-            average = result.get("average")
-            if self.expected.average != (
-                None if average is None else Decimal(str(average))
-            ):
-                yield f"tool_calls have the average {average}"
+            yield from self.find_wrong_values(result)
 
     def find_wrong_words(self) -> Iterator[str]:
         allowed = self._allowed_numbers()
         for match in _NUMBER.finditer(self.answer):
             if _normalise(match[0]) not in allowed:
                 yield f"the number {match[0]}"
-        for claim in _OTHER_CLAIM.finditer(self.answer):
-            yield f'"{claim[0]}" does not follow from the average'
+        for claim in self.other_claim.finditer(self.answer):
+            yield f'"{claim[0]}" does not follow from the {self.question.metric}'
 
     def _allowed_numbers(self) -> set[str]:
         """Every number that is true for the question, whether it has to be there."""
         length = self.period.end - self.period.start
-        numbers = {
+        return {
             *(str(n) for n in (self.first.day, self.last_day.day)),
             *(str(n) for n in (self.first.year, self.last_day.year)),
             f"{self.first:%H:%M}",
             f"{self.end:%H:%M}",
-            str(self.expected.coverage),
-            str(self.expected.average),
+            *self.own_numbers(),
             # "The last 7 days", "24 hours", also if the question used a word.
             str(length // timedelta(days=1)),
             str(length // timedelta(hours=1)),
             *re.findall(r"\d+", self.question.period or ""),
             *(_normalise(number) for number in _NUMBER.findall(self.question.text)),
         }
-        if not self.expected.count:
-            numbers.add("0")
-        return numbers
 
     def find_missing(self) -> Iterator[str]:
         if bool(re.search("[а-яё]", self.answer, re.IGNORECASE)) != (
             self.question.language == "ru"
         ):
             yield "the language of the question"
-        if not _AVERAGE.search(self.answer):
-            yield "the word for the average"
-
-        if self.expected.average is None:
-            if not _NO_DATA.search(self.answer):
-                yield "that there is no data"
-        elif not self._has_average():
-            yield "the average with its unit"
-
+        yield from self.find_missing_values()
         if not self.is_empty_dataset:
             yield from self._find_missing_dates()
         if self.period.unfinished and not _UNFINISHED.search(self.answer):
             yield "that the period has not finished"
-        if self.expected.count and self.expected.low_coverage:
-            if str(self.expected.coverage) not in self._numbers():
-                yield "the low Coverage"
 
     def _numbers(self) -> set[str]:
         return {_normalise(number) for number in _NUMBER.findall(self.answer)}
-
-    def _has_average(self) -> bool:
-        return any(
-            _to_decimal(match[1]) == self.expected.average
-            for match in re.finditer(rf"({_NUMBER.pattern}){_UNIT}", self.answer, re.I)
-        )
 
     def _find_missing_dates(self) -> Iterator[str]:
         numbers = self._numbers()
@@ -296,6 +297,63 @@ class _Judge:
             numbers
         ):
             yield "the hours of the period"
+
+
+class _AverageJudge(_Judge):
+    other_claim = _NOT_AN_AVERAGE
+
+    def find_wrong_values(self, result: Mapping[str, Any]) -> Iterator[str]:
+        average = result.get("average")
+        if self.expected.average != (
+            None if average is None else Decimal(str(average))
+        ):
+            yield f"tool_calls have the average {average}"
+
+    def own_numbers(self) -> set[str]:
+        numbers = {str(self.expected.coverage), str(self.expected.average)}
+        return numbers if self.expected.count else numbers | {"0"}
+
+    def find_missing_values(self) -> Iterator[str]:
+        if not _AVERAGE.search(self.answer):
+            yield "the word for the average"
+        if self.expected.average is None:
+            if not _NO_DATA.search(self.answer):
+                yield "that there is no data"
+            return
+
+        values = re.finditer(rf"({_NUMBER.pattern}){_UNIT}", self.answer, re.IGNORECASE)
+        if all(_to_decimal(value[1]) != self.expected.average for value in values):
+            yield "the average with its unit"
+        if self.expected.low_coverage:
+            if str(self.expected.coverage) not in self._numbers():
+                yield "the low Coverage"
+
+
+class _CountJudge(_Judge):
+    other_claim = _NOT_A_COUNT
+
+    def find_wrong_values(self, result: Mapping[str, Any]) -> Iterator[str]:
+        count = result.get("measurement_count")
+        if count != self.expected.count:
+            yield f"tool_calls have {count} measurements"
+        for name in ("average", "coverage_percentage", "insufficient_data"):
+            if name in result:
+                yield f"tool_calls have {name}"
+
+    def own_numbers(self) -> set[str]:
+        return {str(self.expected.count)}
+
+    def find_missing_values(self) -> Iterator[str]:
+        if not re.search(
+            rf"(?<![\d.,]){self.expected.count}{_COUNTED}", self.answer, re.IGNORECASE
+        ):
+            yield "the number of measurements"
+
+
+_JUDGES: Mapping[str | None, type[_Judge]] = {
+    "average": _AverageJudge,
+    "measurement_count": _CountJudge,
+}
 
 
 def _normalise(number: str) -> str:
