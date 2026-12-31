@@ -34,6 +34,16 @@ def analyze(kind: str = "all_data", **period: Any) -> ToolRequests:
     return ToolRequests((ToolRequest("analyze_period", arguments),))
 
 
+def count(words: str, kind: str = "all_data", **period: Any) -> ToolRequests:
+    """Choose the number of measurements, with the words that ask for it."""
+    arguments = {
+        "metric": "measurement_count",
+        "metric_words": words,
+        "period": {"kind": kind, **period},
+    }
+    return ToolRequests((ToolRequest("analyze_period", arguments),))
+
+
 def quoting(question: str, requests: ToolRequests) -> ToolRequests:
     """Quote the word of this question instead, as the real model does."""
     words = _AVERAGE.search(question)
@@ -97,6 +107,10 @@ _SENTENCES = {
     "coverage": (
         "The data covers only {coverage}.",
         "Данные охватывают только {coverage}.",
+    ),
+    "measurement_count": (
+        "You have {measurement_count}.",
+        "У вас {measurement_count}.",
     ),
     "too_few": (
         "There are only {too_few}, not enough to calculate it.",

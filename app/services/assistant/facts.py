@@ -33,6 +33,7 @@ class FactKind(StrEnum):
 
     PERIOD = "period"
     AVERAGE = "average"
+    MEASUREMENT_COUNT = "measurement_count"
     COVERAGE = "coverage"
     TOO_FEW = "too_few"
 
@@ -108,6 +109,17 @@ def _build(
             "the number of measurements in the period, with the word measurements."
             " They are too few to calculate the average, and the answer has to say so."
             " There is no other value",
+            wording.count(result["measurement_count"]),
+        )
+        return
+
+    if "average" not in result:
+        you_have = wording.choose("у вас", "you have")
+        yield Fact(
+            FactKind.MEASUREMENT_COUNT,
+            "how many measurements there are in the period, with the word"
+            f' measurements. Write it only such as "{you_have}'
+            f' {{{FactKind.MEASUREMENT_COUNT}}}", without another word for them',
             wording.count(result["measurement_count"]),
         )
         return

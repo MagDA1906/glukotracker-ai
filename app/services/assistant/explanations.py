@@ -52,6 +52,7 @@ from app.services.assistant.wordings import (
     NEGATIONS,
     NUMBER_WORDS,
     OF_THE_TIME,
+    ONLY,
     OUTSIDE,
     PLAIN_WORD,
     PUNCTUATION,
@@ -75,6 +76,8 @@ _CALLED = {
     FactKind.AVERAGE: ValueName.AVERAGE,
     FactKind.COVERAGE: ValueName.COVERAGE,
 }
+# The number of measurements has its noun already.
+_VALUES = {*_CALLED, FactKind.MEASUREMENT_COUNT}
 
 
 class Rule(Enum):
@@ -213,7 +216,7 @@ class _Check:
         if UNIT_SIGNS.search(self.own_words) or any(
             UNIT_AFTER_VALUE.match(self.own_words, use.end)
             for use in self.uses
-            if use.fact.kind in _CALLED
+            if use.fact.kind in _VALUES
         ):
             self._add(
                 Rule.NUMBERS,
@@ -249,7 +252,7 @@ class _Check:
                     f"{_quote(use)}: it is not the average. Write it such as"
                     f' "{there_are} {_quote(use)}"',
                 )
-            if use.fact.kind in _CALLED and self._stands_for_a_period(use):
+            if use.fact.kind in _VALUES and self._stands_for_a_period(use):
                 self._add(
                     Rule.NAMES,
                     f"{_quote(use)}: it is no date. Never write it in brackets or"
@@ -435,6 +438,8 @@ class _Check:
             )
         if FactKind.TOO_FEW in self.facts and not TOO_FEW.search(self.own_words):
             self._add(Rule.CLAIMS, "Say that this is not enough to calculate it")
+        if FactKind.MEASUREMENT_COUNT in self.facts and ONLY.search(self.own_words):
+            self._add(Rule.CLAIMS, "Do not say whether it is many or few, such as only")
         for start, end in self.sentences:
             sentence = self.own_words[start:end]
             uses = [use for use in self.uses if start <= use.start < end]

@@ -67,7 +67,7 @@ Requires Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installati
 
    An answer can take a minute or longer, depending on the machine.
 
-   Questions can be in Russian or English. For now the assistant answers questions about **the average of one period**, such as "yesterday", "in the last 10 days", "in November" or "last night". It declines everything else, such as minimum and maximum, time in range and comparisons, which have their own endpoints.
+   Questions can be in Russian or English. For now the assistant answers questions about **the average** and **the number of measurements** of one period, such as "yesterday", "in the last 10 days", "in November" or "last night". It declines everything else, such as minimum and maximum, time in range and comparisons, which have their own endpoints.
 
    The model decides what is asked. The period is read twice, by the model and by the backend, and there is an answer only if both agree. Otherwise you are asked which period you mean. The model never sees a value: the backend checks its text and puts every number and date into it. The [architecture overview](docs/architecture/overview.md#7-assistant) has the details.
 
@@ -121,7 +121,7 @@ python -m benchmark report benchmark/results/FILE.jsonl         # score again, w
 
 - **Results** are in `benchmark/results/`, which Git ignores: one JSON line per run with everything the model said, and a report next to it. With `--output` and an existing file, an interrupted run goes on.
 - **Explanations** are read by a person. `FILE.verdicts.json` has the answers of the first repeat and a checklist. Set `right` to `true` or `false`, then build the report again.
-- **Questions** are in [`benchmark/questions.toml`](benchmark/questions.toml), each with its expected result. A new one needs no code, unless it is about a metric that the scoring does not know yet. Scenarios that are not done yet are expected to be refused.
+- **Questions** are in [`benchmark/questions.toml`](benchmark/questions.toml), each with its expected result. A new one needs no code, unless it is about a metric that the scoring does not know yet. Scenarios that are not done yet are expected to be refused. Those of the group `unseen` were written before the code of a scenario and are asked once when it is finished.
 - **Expected values** are calculated in `benchmark/data.py`, without the code of the application.
 
 No run may have a wrong metric, period or value.

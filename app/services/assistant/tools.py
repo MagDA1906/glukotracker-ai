@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
+from app.services.assistant.filters import names_some_measurements
 from app.services.assistant.periods import Interval, MonthDay, Period
 from app.services.assistant.text import fold
 from app.services.assistant.vocabulary import DOUBTFUL_WORDS
@@ -24,6 +25,7 @@ LOW_COVERAGE = 70
 
 class Metric(StrEnum):
     AVERAGE = "average"
+    MEASUREMENT_COUNT = "measurement_count"
 
 
 class DeclineReason(StrEnum):
@@ -101,10 +103,10 @@ _PERIOD_PARAMETERS: dict[str, Any] = {
 ANALYZE_TOOL = ToolDefinition(
     name="analyze_period",
     description=(
-        "Calculate the average glucose of one period. Call it only if the question"
-        " itself says average, mean, usually or typical, and asks for nothing else."
-        " Glucose or sugar alone, without such a word, is no question about the"
-        " average."
+        "Calculate one value of one period: the average glucose, or how many glucose"
+        " measurements there are. Call it only if the question itself asks for one of"
+        " these two, and for nothing else. Glucose or sugar alone, without a word such"
+        " as average, mean, usually or typical, is no question about the average."
     ),
     parameters={
         "type": "object",
@@ -115,8 +117,11 @@ ANALYZE_TOOL = ToolDefinition(
                 "description": (
                     "average: the question has a word for it, such as average, mean,"
                     " usually, typical, средний, средняя, в среднем or обычно. So"
-                    " «средний сахар» and mean glucose are average. not_named: it has"
-                    " no such word and asks how glucose was, how it went or just for"
+                    " «средний сахар» and mean glucose are average."
+                    " measurement_count: how many measurements, readings or tests"
+                    " there are in the period, all of them, such as «сколько"
+                    " измерений» or how many times I tested. not_named: it has no word"
+                    " for either and asks how glucose was, how it went or just for"
                     " glucose."
                 ),
             },
@@ -124,9 +129,10 @@ ANALYZE_TOOL = ToolDefinition(
                 "type": "string",
                 "description": (
                     "The words of the question that ask for this metric, copied"
-                    " exactly in its language, such as «средний», «обычно» or"
-                    " average. Empty if metric is not_named: glucose, sugar and how"
-                    " are no such words."
+                    " exactly in its language, such as «средний», «обычно», average,"
+                    " «сколько измерений» or how many readings, with what is counted."
+                    " Empty only if metric is not_named: glucose, sugar and how are no"
+                    " such words."
                 ),
             },
             "period": _PERIOD_PARAMETERS,
@@ -139,8 +145,8 @@ ANALYZE_TOOL = ToolDefinition(
 DECLINE_TOOL = ToolDefinition(
     name="decline",
     description=(
-        "Call this if the average of one period is not exactly what is asked. The"
-        " backend then words the refusal."
+        "Call this if neither the average nor the number of all measurements of one"
+        " period is exactly what is asked. The backend then words the refusal."
     ),
     parameters={
         "type": "object",
@@ -149,13 +155,14 @@ DECLINE_TOOL = ToolDefinition(
                 "type": "string",
                 "enum": [reason.value for reason in DeclineReason],
                 "description": (
-                    "other_calculation: anything but an average, such as a minimum, a"
-                    " maximum or peak, how high or low it went, a number of"
-                    " measurements, time in, below or above the target range, a"
-                    " comparison, a change, a moment or which period has data. Also a"
-                    " question about glucose that names no value: how it was, what it"
-                    " was, show it."
-                    " several_questions: an average and something else."
+                    "other_calculation: anything else, such as a minimum, a maximum or"
+                    " peak, how high or low it went, how many measurements were high,"
+                    " low or in range, how often or how many per day, on how many"
+                    " days, time in, below or above the target range, a comparison, a"
+                    " change, a moment or which period has data. Also a question about"
+                    " glucose that names no value: how it was, what it was, show it."
+                    " several_questions: more than one value, such as the average and"
+                    " the number of measurements."
                     " part_of_the_time: only some of the time in a period, such as"
                     " every night, mornings, weekends, meals or an activity."
                     " unclear_period: the question names a period, but it is not"
@@ -199,16 +206,18 @@ class RequestError(ValueError):
 
 
 class NotShownError(RequestError):
-    """It quotes no words that ask for the average. There may be none."""
+    """It quotes no words that ask for the metric. There may be none."""
 
 
-# What a question about glucose has without asking for any value of it.
+# What a question about glucose has without asking for any value of it. «Сколько» alone
+# can ask for glucose, but «сколько данных» only for their number.
 _NAMES_NO_VALUE = re.compile(
     r"(?<!\w)(?:glucose|sugars?|blood|levels?|numbers?|data|how|what|which|s|is|was|are"
     r"|were|did|do|does|the|a|an|i|me|my|of|in|on|for|about|at|to|like|show|tell|give"
     r"|check"
     r"|глюкоз\w*|сахар\w*|кров\w*|уров\w+|показател\w+|данны\w+|значени\w+|как\w*|что"
-    r"|сколько|был\w*|есть|у|меня|мне|мо[йяеи]|моя|моей|мою|моего|и|в|на|за|по|с|со|о"
+    r"|сколько(?! (?:всего )?(?:данны|значени|показател))|был\w*|есть|у|меня|мне"
+    r"|мо[йяеи]|моя|моей|мою|моего|и|в|на|за|по|с|со|о"
     r"|про|покажи\w*|скажи\w*|расскажи\w*|дай\w*)(?!\w)"
 )
 
@@ -246,7 +255,7 @@ def read_choice(
     if any(other != request for other in requests):
         raise RequestError(
             "Call exactly one tool, once. If the question asks for more than one"
-            " average, call decline."
+            " value, call decline."
         )
     if request.name != ANALYZE_TOOL.name:
         names = " and ".join(tool.name for tool in TOOL_DEFINITIONS)
@@ -258,18 +267,24 @@ def read_choice(
         raise RequestError(
             "Invalid arguments. analyze_period needs metric and period."
         ) from None
-    if arguments.metric == Metric.AVERAGE and not arguments.metric_words.strip():
+    try:
+        metric = Metric(arguments.metric)
+    except ValueError:
+        # It understood that something else is asked for.
+        return DeclineReason.OTHER_CALCULATION
+    if metric is Metric.MEASUREMENT_COUNT and names_some_measurements(question):
+        return DeclineReason.OTHER_CALCULATION
+    if arguments.metric_words.strip().lower() in ("", "сколько"):
         raise NotShownError(
-            "metric_words is empty. If the question has words that ask for the average,"
-            " call analyze_period again and copy them. Otherwise call decline."
+            "metric_words do not show what is asked for. If the question has words that"
+            " ask for this metric, call analyze_period again and copy them, with what"
+            " is counted if they ask for a number. Otherwise call decline."
         )
-    if arguments.metric != Metric.AVERAGE or not _asks_for_a_value(
-        arguments.metric_words, question
-    ):
-        # It understood that something else is asked for, or cannot show that this is.
+    if not _asks_for_a_value(arguments.metric_words, question):
+        # It cannot show that this is asked for.
         return DeclineReason.OTHER_CALCULATION
 
-    return Analysis(Metric.AVERAGE, _read_period(arguments.period))
+    return Analysis(metric, _read_period(arguments.period))
 
 
 def _asks_for_a_value(words: str, question: str) -> bool:
@@ -354,6 +369,18 @@ def describe_arguments(
     }
 
 
+def describe_count(
+    *, interval: Interval | None, count: int, timezone: ZoneInfo
+) -> dict[str, Any]:
+    """Give the number of measurements with its period. None is a number as well."""
+    return {
+        **_describe_bounds(interval, timezone),
+        **_describe_days(interval, timezone),
+        "timezone": timezone.key,
+        "measurement_count": count,
+    }
+
+
 def describe_average(
     *,
     interval: Interval | None,
@@ -363,12 +390,7 @@ def describe_average(
     timezone: ZoneInfo,
 ) -> dict[str, Any]:
     """Give the average with its period, or without it if there is too little data."""
-    result = {
-        **_describe_bounds(interval, timezone),
-        **_describe_days(interval, timezone),
-        "timezone": timezone.key,
-        "measurement_count": count,
-    }
+    result = describe_count(interval=interval, count=count, timezone=timezone)
     if count < MIN_MEASUREMENTS or average is None or coverage is None:
         return {**result, "insufficient_data": True}
 
