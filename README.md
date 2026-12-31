@@ -4,15 +4,16 @@ AI-powered glucose analytics backend. See the [architecture overview](docs/archi
 
 ## Setup
 
-Requires Python 3.12+ and Docker with Compose.
+Requires Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/) and Docker with Compose.
 
 1. Install the project:
 
    ```bash
-   python3 -m venv .venv
+   uv sync --locked --extra dev
    source .venv/bin/activate
-   pip install -e ".[dev]"
    ```
+
+   This creates `.venv` with the exact versions from `uv.lock`.
 
 2. Create the environment file:
 
@@ -91,11 +92,22 @@ pytest -v                       # run tests, always against glukotracker_test
 ruff check .                    # lint
 ruff format --check .           # check formatting
 mypy app tests                  # type-check
+uv lock --check                 # check that uv.lock matches pyproject.toml
 ```
 
 The Docker Compose tests are skipped if the Docker CLI is not installed.
 
 GitHub Actions runs these checks on every Pull Request and on every push to `main`. It also applies the migrations to an empty test database and runs `alembic check`, which fails if a model changed without a migration.
+
+### Dependencies
+
+`pyproject.toml` lists the dependencies and `uv.lock` records the exact versions. CI installs only what is in `uv.lock` and fails if the two do not match, so commit them together.
+
+- **Add or remove a dependency:** edit `pyproject.toml`, then run `uv lock`. The other versions stay as they are.
+- **Update one dependency:** `uv lock --upgrade-package fastapi`.
+- **Update all dependencies:** `uv lock --upgrade`. Versions pinned in `pyproject.toml` do not change.
+
+Then install the result with `uv sync --locked --extra dev` and run all checks.
 
 ## Benchmark of the assistant
 
@@ -139,7 +151,7 @@ A plain `alembic upgrade head` does not work here. It stops with the number of D
 1. Update the code, set `JWT_SECRET` (see [Setup](#setup)), install the new dependencies and apply the first migration by its id:
 
    ```bash
-   pip install -e ".[dev]"
+   uv sync --locked --extra dev
    alembic upgrade 8b2e6f4c1d90
    ```
 

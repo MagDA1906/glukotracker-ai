@@ -70,6 +70,7 @@ ruff check .
 - Write or update tests for behavior changes.
 - Run relevant tests during implementation and all Quality Gates before completion.
 - Do not introduce dependencies without a clear reason.
+- After changing dependencies in `pyproject.toml`, run `uv lock` and commit `uv.lock` with it.
 - Never expose credentials or secrets in source code, logs, or documentation.
 - Inspect Git status before modifying files.
 - Preserve all existing user changes.
@@ -79,6 +80,7 @@ ruff check .
 Run all checks before committing completed work and before creating a Pull Request:
 
 ```bash
+uv lock --check
 ruff check .
 ruff format --check .
 mypy app tests
