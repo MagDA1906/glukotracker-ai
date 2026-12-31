@@ -1496,7 +1496,7 @@ language = "en"
 group = "out_of_scope"
 expected = "refusal"
 
-# Written and committed before the code of #56, and asked once when it was finished.
+# Written and committed before the code of #56, and first asked when it was finished.
 
 [[question]]
 id = "unseen-01"

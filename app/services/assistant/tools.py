@@ -1,7 +1,7 @@
 """The tools the model may request, and the result that the client gets."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -12,7 +12,10 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.llm.provider import ToolDefinition, ToolRequest
-from app.services.assistant.filters import names_some_measurements
+from app.services.assistant.filters import (
+    asks_for_a_number_of_measurements,
+    asks_for_another_number,
+)
 from app.services.assistant.periods import Interval, MonthDay, Period
 from app.services.assistant.text import fold
 from app.services.assistant.vocabulary import DOUBTFUL_WORDS
@@ -209,16 +212,25 @@ class NotShownError(RequestError):
     """It quotes no words that ask for the metric. There may be none."""
 
 
-# What a question about glucose has without asking for any value of it. «Сколько» alone
-# can ask for glucose, but «сколько данных» only for their number.
+# With these words in the question it asks for something else, whatever was chosen.
+_CONTRADICTS: Mapping[Metric, Callable[[str], bool]] = {
+    Metric.AVERAGE: asks_for_a_number_of_measurements,
+    Metric.MEASUREMENT_COUNT: asks_for_another_number,
+}
+
+# What a question about glucose has without asking for any value of it.
 _NAMES_NO_VALUE = re.compile(
     r"(?<!\w)(?:glucose|sugars?|blood|levels?|numbers?|data|how|what|which|s|is|was|are"
     r"|were|did|do|does|the|a|an|i|me|my|of|in|on|for|about|at|to|like|show|tell|give"
     r"|check"
     r"|глюкоз\w*|сахар\w*|кров\w*|уров\w+|показател\w+|данны\w+|значени\w+|как\w*|что"
-    r"|сколько(?! (?:всего )?(?:данны|значени|показател))|был\w*|есть|у|меня|мне"
-    r"|мо[йяеи]|моя|моей|мою|моего|и|в|на|за|по|с|со|о"
+    r"|сколько|был\w*|есть|у|меня|мне|мо[йяеи]|моя|моей|мою|моего|и|в|на|за|по|с|со|о"
     r"|про|покажи\w*|скажи\w*|расскажи\w*|дай\w*)(?!\w)"
+)
+# But «сколько сахар» asks for glucose, and «сколько данных» for their number.
+_COUNTS = re.compile(
+    r"(?<!\w)(?:сколько|число|количество) .*(?:данных|значений|показателей)(?!\w)"
+    r"|(?<!\w)number .*data(?!\w)"
 )
 
 
@@ -272,34 +284,41 @@ def read_choice(
     except ValueError:
         # It understood that something else is asked for.
         return DeclineReason.OTHER_CALCULATION
-    if metric is Metric.MEASUREMENT_COUNT and names_some_measurements(question):
+    words = arguments.metric_words
+    if _CONTRADICTS[metric](question) or not _is_in(words, question):
         return DeclineReason.OTHER_CALCULATION
-    if arguments.metric_words.strip().lower() in ("", "сколько"):
+    is_shown = _names_a_value(words, metric)
+    # «Сколько» without what is counted can be corrected, "sugar" for the average not.
+    if not is_shown and (not words.strip() or metric is Metric.MEASUREMENT_COUNT):
         raise NotShownError(
             "metric_words do not show what is asked for. If the question has words that"
             " ask for this metric, call analyze_period again and copy them, with what"
             " is counted if they ask for a number. Otherwise call decline."
         )
-    if not _asks_for_a_value(arguments.metric_words, question):
-        # It cannot show that this is asked for.
+    if not is_shown:
         return DeclineReason.OTHER_CALCULATION
 
     return Analysis(metric, _read_period(arguments.period))
 
 
-def _asks_for_a_value(words: str, question: str) -> bool:
-    """Tell whether the question has these words, and not only words for glucose.
+def _is_in(words: str, question: str) -> bool:
+    asked = _split(question)
+    return all(
+        any(_is_same_word(word, other) for other in asked) for word in _split(words)
+    )
+
+
+def _names_a_value(words: str, metric: Metric) -> bool:
+    """Tell whether these are not only words for glucose.
 
     What they mean is left to the model. But it chose the average for "How is my
     sugar?" at times, and then there is nothing in the question that it can show.
     """
-    asked = _split(question)
-    quoted = _split(words)
-    if not all(any(_is_same_word(word, other) for other in asked) for word in quoted):
-        return False
-
+    quoted = " ".join(_split(words))
+    if metric is Metric.MEASUREMENT_COUNT and _COUNTS.search(quoted):
+        return True
     # "Sugar for the year" neither.
-    others = DOUBTFUL_WORDS.sub("", _NAMES_NO_VALUE.sub("", " ".join(quoted)))
+    others = DOUBTFUL_WORDS.sub("", _NAMES_NO_VALUE.sub("", quoted))
     return re.search(r"[^\W\d]", others) is not None
 
 
@@ -372,7 +391,7 @@ def describe_arguments(
 def describe_count(
     *, interval: Interval | None, count: int, timezone: ZoneInfo
 ) -> dict[str, Any]:
-    """Give the number of measurements with its period. None is a number as well."""
+    """Give the number of measurements with its period. Zero is an answer as well."""
     return {
         **_describe_bounds(interval, timezone),
         **_describe_days(interval, timezone),

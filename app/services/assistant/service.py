@@ -311,17 +311,17 @@ class AssistantService:
                     )
                     coverage = time_in_range.coverage_percentage
 
-        if metric is Metric.MEASUREMENT_COUNT:
-            result = describe_count(
-                interval=interval, count=statistics.count, timezone=timezone
-            )
-        else:
+        if metric is Metric.AVERAGE:
             result = describe_average(
                 interval=interval,
                 average=statistics.mean,
                 count=statistics.count,
                 coverage=coverage,
                 timezone=timezone,
+            )
+        else:
+            result = describe_count(
+                interval=interval, count=statistics.count, timezone=timezone
             )
         tool_call = ToolCall(
             name=ANALYZE_TOOL.name,

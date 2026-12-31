@@ -50,6 +50,8 @@ from app.services.assistant.wordings import (
     LATIN,
     LETTER,
     NEGATIONS,
+    NOT_COUNTED,
+    NUMBER_OF,
     NUMBER_WORDS,
     OF_THE_TIME,
     ONLY,
@@ -76,7 +78,8 @@ _CALLED = {
     FactKind.AVERAGE: ValueName.AVERAGE,
     FactKind.COVERAGE: ValueName.COVERAGE,
 }
-# The number of measurements has its noun already.
+# Everything but the period. The number of measurements has its noun already, so it does
+# not have to be called anything.
 _VALUES = {*_CALLED, FactKind.MEASUREMENT_COUNT}
 
 
@@ -259,12 +262,24 @@ class _Check:
                     f' directly after the name of a period, but such as "{was}'
                     f' {_quote(use)}"',
                 )
+            if use.fact.kind is FactKind.MEASUREMENT_COUNT and self._is_said_of_glucose(
+                use
+            ):
+                you_have = "у вас" if self.russian else "you have"
+                self._add(
+                    Rule.NAMES,
+                    f"{_quote(use)}: it is no value of glucose. Write it such as"
+                    f' "{you_have} {_quote(use)}"',
+                )
             if use.fact.kind is FactKind.PERIOD and not self._has_its_place(use):
                 self._add(
                     Rule.NAMES,
                     f"{_quote(use)}: write it only directly after the name of the"
                     " period",
                 )
+
+        if FactKind.AVERAGE in self.facts and NUMBER_OF.search(self.own_words):
+            self._add(Rule.NAMES, "The number of measurements is not asked for")
 
     def _match_labels(self) -> tuple[list[_Use], list[re.Match[str]]]:
         """Find the values without their name, and the names without their value."""
@@ -369,6 +384,18 @@ class _Check:
             _name_of(label) is ValueName.AVERAGE
             for label in self.labels
             if start <= label.start() < verb.start()
+        )
+
+    def _is_said_of_glucose(self, use: _Use) -> bool:
+        """Tell whether the number of measurements is said to be something else."""
+        start, _ = self._sentence_of(use)
+        is_counted = any(
+            _name_of(label) is ValueName.MEASUREMENT_COUNT
+            for label in self.labels
+            if start <= label.start() < use.start
+        )
+        return not is_counted and (
+            NOT_COUNTED.search(self.own_words, start, use.start) is not None
         )
 
     def _has_its_place(self, use: _Use) -> bool:

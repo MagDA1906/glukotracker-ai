@@ -462,6 +462,8 @@ def test_only_a_unit_that_the_value_has_already_is_left_out(
         ),
         (MEAN_EN, "There was {too_few} measurement.", "There was {too_few}."),
         (MEAN_RU, "Было {too_few} измерений.", "Было {too_few}."),
+        (MEAN_EN, "There were {too_few} readings.", "There were {too_few}."),
+        (MEAN_RU, "Было {too_few} замеров.", "Было {too_few}."),
         (MEAN_EN, "It was {average} measurements.", None),
         (MEAN_EN, "It covers {too_few} of the period.", "It covers {too_few}."),
         (MEAN_RU, "Есть {too_few} измерения периода.", "Есть {too_few}."),

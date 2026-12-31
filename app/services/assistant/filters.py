@@ -69,41 +69,68 @@ _PART_OF_TIME = re.compile(
 )
 
 
-# With these a question is not about how many measurements there are, whatever the model
-# understood: it chose the number of all of them for "How often do I test?". The list
-# only takes answers away, so it never decides what is asked. Like the one above it is
-# not complete. Days and "per day" are not needed here, because no period has them.
-_NOT_ALL_MEASUREMENTS = re.compile(
+# The two lists below take answers away and never decide what is asked. Like the one
+# above they are not complete: other wordings are left to the model.
+
+# It chose the number of all measurements for "How often do I test?". "Per day" and "how
+# many days" are not needed here, because the backend asks back about them already.
+_ANOTHER_NUMBER = re.compile(
     r"\b(?:"
     # Selected by their value.
-    r"high\w*|low|lows|lower|lowest|above|below|under|range|target\w*|limits?"
-    r"|normal\w*|elevated|good(?! (?:morning|afternoon|evening|day))|bad"
-    r"|hypo\w*|hyper\w*|spik\w+|peak\w*|drop\w*|fell|rose"
-    r"|critical\w*|dangerous\w*"
-    r"|выше|ниже|высок\w*|низк\w*|повышен\w*|понижен\w*|норм\w*|ненормальн\w*"
-    r"|диапазон\w*|целев\w*|предел\w*|гипо\w*|гипер\w*|хорош(?!о\b)\w*|плох\w*|скач\w*"
-    r"|подскак\w*|пад(?:ал|ен)\w*|упал\w*|подним\w*|поднял\w*|превы[сш]\w*|пик\w*"
-    r"|опасн\w*|критич\w*"
-    # By something else.
-    r"|different|distinct|unique|consecutive|разн\w*|уникальн\w*|подряд"
+    r"high\w*|low|lows|lower|lowest|above|below|limits?|target\w*|threshold\w*|exceed\w*"
+    r"|(?<!date )range(?! from)|under (?:the|range|target)|in the red|too (?=\w)"
+    r"|over (?:three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)"
+    r"|(?:ab)?normal\w*|elevated|bad|good(?! (?:morning|afternoon|evening|night|day)\b)"
+    r"|critical\w*|dangerous\w*|hypo\w*|hyper\w*|spik\w+|peak\w*|drop\w*"
+    r"|r[io]s(?:e|es|en|ing)|f[ae]ll(?:s|en|ing)?|(?:go\w*|went) (?:up|down)"
+    r"|выше|ниже|свыше|высок\w*|низк\w*|(?:по|за)(?:выш|ниж)ен\w*|больш(?:их|ие)"
+    r"|(?:не|а)?норм\w*|аномальн\w*|(?:не)?хорош(?!о\b)\w*|плох\w*|отличн\w*|опасн\w*"
+    r"|критич\w*|красн\w*|диапазон\w*|целев\w*|предел\w*|порог\w*|гипо\w*|гипер\w*"
+    r"|скач\w*|подскак\w*|зашкал\w*|превы[сш]\w*|пик\w*|пад(?:ал|ен)\w*|упал\w*"
+    r"|поднял\w*|подним\w*|(?:вы)?рос(?:л[аои])?|сни(?:ж|з)\w*|повы(?:ш|с)ал\w*"
+    # By something else, or a share of them.
+    r"|different|distinct|unique|consecutive|percent\w*|share|proportion|fraction"
+    r"|разн\w*|уникальн\w*|подряд|процент\w*|дол[яюи]"
     # Those that are not there, or should be.
-    r"|miss\w*|skip\w*|gaps?|enough|should|must|do i need"
-    r"|пропу(?:ск|щ|ст)\w*|нехват\w*|достаточн\w*|должн\w*|следует"
-    r"|сколько (?:\w+ )?(?:нужно|надо)|(?:нужно|надо) (?:с?делать|мерить|измерять)"
-    # How often, and compared.
-    r"|often|frequen\w+|usual\w*|typical\w*|normally|more|most|less|least|fewer"
-    r"|част(?:о|от\w*)|чаще|реже|обычн\w*|больше|меньше|более|менее"
-    # Another value too, or instead.
-    r"|average\w*|mean|minim\w*|maxim\w*"
+    r"|miss\w*|skip\w*|gaps?|lack\w*|enough|(?:in)?sufficient\w*|should|must|do i need"
+    r"|пропу(?:ск|щ|ст)\w*|(?:не)?хват\w*|отсутств\w*|достаточн\w*|мало|много|должн\w*"
+    r"|следует|сколько (?:\w+ )?(?:нужно|надо)|(?:нужно|надо) (?:с?делать|мерить)"
+    # How often. «За день» is today, but with "I do" it is any day.
+    r"|often|frequen\w+|regular\w*|intervals?|usual\w*|typical\w*|normally"
+    r"|(?:over|in) an? (?:day|week|month|year)"
+    r"|част(?:о|от\w*)|регулярн\w*|периодичност\w*|интервал\w*|обычн\w*"
+    r"|(?:делаю|меряю|измеряю|проверяю) (?:\w+ )?за (?:день|сутки|неделю|месяц)"
+    r"|за (?:день|сутки|неделю|месяц) (?:\w+ )?(?:делаю|меряю|измеряю|проверяю)"
+    # Another value too or instead, or a comparison.
+    r"|average\w*|(?<!i )mean|minim\w*|maxim\w*|(?:hb)?a1c"
+    r"|what (?:is|was|were) my (?:glucose|sugar)"
     r"|средн\w*|усредн\w*|миним\w*|максим\w*"
+    r"|как(?:ой|ая|им) (?:\w+ )?(?:сахар|глюкоз)\w*"
+    r"|more|most|less|least|fewer|больше|меньше|более|менее|чаще|реже"
     r")\b",
+    re.IGNORECASE,
+)
+# "The average number of tests" and "my average, and how many readings".
+_NUMBER_OF_MEASUREMENTS = re.compile(
+    r"\bhow (?:many|much) (?:\w+ ){0,2}"
+    r"(?:measurements|readings|tests|checks|records|entries|samples|values|times|data)\b"
+    r"|\bnumber of (?:\w+ ){0,2}"
+    r"(?:measurements|readings|tests|checks|records|entries)\b"
+    r"|\b(?:measurement|reading|test)s? count\b"
+    r"|\b(?:сколько|числ[оа]|количеств\w*|кол-во) (?:\w+ ){0,3}"
+    r"(?:измерений|замеров|показаний|записей|проверок|тестов|данных|раз)\b",
     re.IGNORECASE,
 )
 
 
-def names_some_measurements(text: str) -> bool:
+def asks_for_another_number(text: str) -> bool:
     """Tell whether it cannot be about the number of all measurements of a period."""
-    return _NOT_ALL_MEASUREMENTS.search(text) is not None
+    return _ANOTHER_NUMBER.search(text) is not None
+
+
+def asks_for_a_number_of_measurements(text: str) -> bool:
+    """Tell whether an average glucose cannot be all that is asked for."""
+    return _NUMBER_OF_MEASUREMENTS.search(text) is not None
 
 
 def names_part_of_time(text: str) -> bool:

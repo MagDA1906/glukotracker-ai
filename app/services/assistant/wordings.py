@@ -112,7 +112,14 @@ TOO_FEW = _words(
     r"|недостаточно|слишком мало|нельзя|невозможно|не (?:удалось|может|могут)"
 )
 # Right for a low Coverage, but a judgement of a number of measurements.
-ONLY = _words(r"only|just|merely|только|лишь")
+ONLY = _words(r"only|just|merely|but|over|только|лишь")
+# «Уровень сахара составил 3 измерения», unless they are called measurements before.
+NOT_COUNTED = _words(
+    r"levels?|values?|figures?|results?|blood|(?:glucose|sugar)(?! data)"
+    r"|уров\w+|значени\w+|показател\w+|глюкоз\w+|сахар\w*|кров\w+"
+    r"|(?:period|период)(?=\W+(?:is|was|был|состав\w+|равен)(?!\w))"
+)
+NUMBER_OF = _words(r"числ[оау]|количеств\w+")
 WORD = re.compile(r"[^\W\d_]+(?:[-'][^\W\d_]+)*")
 # What the dates of a period can follow besides its name.
 BEFORE_DATES = _words(
