@@ -108,6 +108,10 @@ pytest -v
 
 The history of `main` is linear: no merge commits.
 
+### Tickets
+
+- Write ticket descriptions in Russian. Ticket titles are in English.
+
 ### Branches
 
 - A branch is a part of the work that can be merged into `main` without breaking it. Commits that would break `main` on their own go together in one branch.
