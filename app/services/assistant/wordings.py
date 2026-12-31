@@ -112,7 +112,8 @@ TOO_FEW = _words(
     r"|недостаточно|слишком мало|нельзя|невозможно|не (?:удалось|может|могут)"
 )
 # Right for a low Coverage, but a judgement of a number of measurements.
-ONLY = _words(r"only|just|merely|but|over|только|лишь")
+ONLY = _words(r"only|just|merely|только|лишь")
+BEFORE_COUNT = re.compile(r"(?<!\w)(?:but|over)\s+$", re.IGNORECASE)
 # «Уровень сахара составил 3 измерения», unless they are called measurements before.
 NOT_COUNTED = _words(
     r"levels?|values?|figures?|results?|blood|(?:glucose|sugar)(?! data)"

@@ -36,6 +36,7 @@ from app.services.assistant.wordings import (
     AFTER_VALUE,
     ALL_THE_TIME,
     AMOUNTS,
+    BEFORE_COUNT,
     BEFORE_DATES,
     BEFORE_PERIOD,
     CLAIMS,
@@ -465,7 +466,14 @@ class _Check:
             )
         if FactKind.TOO_FEW in self.facts and not TOO_FEW.search(self.own_words):
             self._add(Rule.CLAIMS, "Say that this is not enough to calculate it")
-        if FactKind.MEASUREMENT_COUNT in self.facts and ONLY.search(self.own_words):
+        if FactKind.MEASUREMENT_COUNT in self.facts and (
+            ONLY.search(self.own_words)
+            or any(
+                BEFORE_COUNT.search(self.own_words, 0, use.start)
+                for use in self.uses
+                if use.fact.kind is FactKind.MEASUREMENT_COUNT
+            )
+        ):
             self._add(Rule.CLAIMS, "Do not say whether it is many or few, such as only")
         for start, end in self.sentences:
             sentence = self.own_words[start:end]

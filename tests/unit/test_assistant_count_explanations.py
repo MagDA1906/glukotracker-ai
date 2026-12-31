@@ -59,6 +59,8 @@ def test_the_fact_is_the_number_with_its_noun(count: int, russian: str, english:
         (RU, "За ноябрь ({period}) всего {measurement_count} глюкозы.", None),
         (WEEK_RU, "За {period} у вас {measurement_count}.", None),
         (WEEK_EN, "For {period} you have {measurement_count}.", None),
+        # What the real model wrote. "Over" is only wrong before the number.
+        (WEEK_EN, "Over the last week ({period}), you have {measurement_count}.", None),
         (ALL_RU, "За всё время ({period}) у вас {measurement_count}.", None),
         (ALL_EN, "For all your data ({period}) you have {measurement_count}.", None),
     ],

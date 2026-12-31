@@ -73,6 +73,11 @@ _NEEDLESS_IN = re.compile(
 # "For last week" about the last 7 days, which is another period without "the". It gives
 # way to the reference as well.
 _SHORT_NAME = re.compile(r"\b(for|over|in) (?=last (?:week|month|year)\b)", re.I)
+# «За прошлый месяц» in the same way about the last month.
+_PREVIOUS = re.compile(
+    r"\b(за) прошл(?P<ending>ый|ую)(?= (?:неделю|месяц|год)\b)", re.I
+)
+_LAST = {"ый": "последний", "ую": "последнюю"}
 _COUNTED_BACK = PastDays | PastWeeks | PastMonths
 
 
@@ -98,6 +103,9 @@ def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
     text = _NEEDLESS_BEFORE_COUNT.sub("", text)
     if isinstance(period, _COUNTED_BACK):
         text = _SHORT_NAME.sub(r"\1 the ", text)
+        text = _PREVIOUS.sub(
+            lambda match: f"{match[1]} {_LAST[match['ending'].lower()]}", text
+        )
     if FactKind.PERIOD in facts and _DATES not in text:
         text = _add_dates(text, period)
     if is_named_by_reference(period):
@@ -106,7 +114,8 @@ def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
         text = _leave_out_name(text, period, russian=russian)
         text = _DOUBLED.sub(_leave_out_first, text)
     text = _NEEDLESS_IN.sub(_leave_out_in, text)
-    return text.strip()
+    text = text.strip()
+    return text[:1].upper() + text[1:]
 
 
 def _leave_out_in(match: re.Match[str]) -> str:
@@ -138,11 +147,14 @@ def _add_dates(text: str, period: Period) -> str:
 
 
 def _leave_out_name(text: str, period: Period, *, russian: bool) -> str:
-    """Write "in {period}" for "in the last 7 days ({period})"."""
+    """Write "in {period}" for "in the last 7 days ({period})".
+
+    Also for "in the last 7 days for {period}".
+    """
     folded = fold_dashes(text)
     parts = []
     position = 0
-    for match in re.finditer(r" \(\{period\}\)", text):
+    for match in re.finditer(r" (?:\(\{period\}\)|(?:за|for|in) \{period\})", text):
         start = _find_name(folded, position, match.start(), period)
         if start is None:
             continue
