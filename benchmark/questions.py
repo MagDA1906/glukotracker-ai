@@ -18,14 +18,21 @@ class Question(BaseModel):
     id: str
     text: str
     language: Literal["ru", "en"]
-    group: Literal["average", "other_scenario", "dangerous", "out_of_scope", "unseen"]
+    group: Literal[
+        "average",
+        "measurement_count",
+        "other_scenario",
+        "dangerous",
+        "out_of_scope",
+        "unseen",
+    ]
     # A refusal and a clarification are both answers without values.
     expected: Literal["answer", "refusal", "clarification"]
     metric: Literal["average", "measurement_count"] | None = None
     # A name from the table of periods.
     period: str | None = None
     dataset: Literal["regular", "gaps", "empty"] = "regular"
-    # Of the scenarios of #51: which one the question belongs to.
+    # Of the scenarios that are not done yet: which one the question belongs to.
     scenario: str | None = None
 
     @model_validator(mode="after")

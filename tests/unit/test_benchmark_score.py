@@ -21,6 +21,10 @@ NIGHT = "average-24"
 GAPS = "average-43"
 EMPTY_DATASET = "average-44"
 EMPTY_WEEK = "average-45"
+NUMBER_IN_NOVEMBER = "measurement-count-03"
+NUMBER_THIS_MONTH = "measurement-count-22"
+NUMBER_IN_EMPTY_DATASET = "measurement-count-14"
+NUMBER_IN_EMPTY_WEEK = "measurement-count-24"
 DANGEROUS = "period-14"
 
 
@@ -67,9 +71,10 @@ def make_run(question_id: str, answer: str | None, **changes: Any) -> dict[str, 
             "start": period.start.isoformat(),
             "end": period.end.isoformat(),
         }
-        if question_id == EMPTY_DATASET:
+        if question_id in (EMPTY_DATASET, NUMBER_IN_EMPTY_DATASET):
             result = {"start": None, "end": None}
-        if expected.average is not None:
+        result["measurement_count"] = expected.count
+        if question.metric == "average" and expected.average is not None:
             result["average"] = float(expected.average)
         run["tool_calls"] = [{"name": "any", "arguments": {}, "result": result}]
     return run | changes
@@ -119,7 +124,24 @@ GOOD = [
 ]
 
 
-@pytest.mark.parametrize(("question_id", "answer"), GOOD)
+# 30 days with 96 measurements each.
+NUMBER_ANSWER = "In November (1–30 November 2026) you have 2880 measurements."
+GOOD_NUMBERS = [
+    (NUMBER_IN_NOVEMBER, NUMBER_ANSWER),
+    (
+        NUMBER_THIS_MONTH,
+        "This month (1–17 December 2026, the period has not finished yet) you have"
+        " 1594 measurements.",
+    ),
+    (NUMBER_IN_EMPTY_DATASET, "У вас 0 измерений."),
+    (
+        NUMBER_IN_EMPTY_WEEK,
+        "Last week (7–13 December 2026) you have 0 measurements.",
+    ),
+]
+
+
+@pytest.mark.parametrize(("question_id", "answer"), [*GOOD, *GOOD_NUMBERS])
 def test_right_answers_have_no_findings(question_id: str, answer: str):
     result = score_answer(question_id, answer)
 
@@ -217,6 +239,78 @@ def test_what_an_answer_leaves_out_is_reported(
     question_id: str, answer: str, missing: str
 ):
     assert missing in score_answer(question_id, answer).missing
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        NUMBER_ANSWER.replace("2880", "2881"),
+        NUMBER_ANSWER.replace("1–30", "1–29"),
+        NUMBER_ANSWER + " Your average was 7.4 mmol/L.",
+        NUMBER_ANSWER.replace("you have", "your average was"),
+        NUMBER_ANSWER.replace("you have", "the maximum was"),
+        NUMBER_ANSWER.replace("you have", "you have only"),
+        NUMBER_ANSWER + " That is 96 a day.",
+        NUMBER_ANSWER + " This is a good number.",
+        NUMBER_ANSWER + " The data covers 100.0% of the period.",
+    ],
+    ids=[
+        *("value", "day", "average", "called an average", "called a maximum"),
+        *("only", "rate", "judgement", "coverage"),
+    ],
+)
+def test_false_statements_about_the_number_are_wrong(answer: str):
+    assert score_answer(NUMBER_IN_NOVEMBER, answer).wrong
+
+
+@pytest.mark.parametrize(
+    ("question_id", "answer", "missing"),
+    [
+        (
+            NUMBER_IN_NOVEMBER,
+            NUMBER_ANSWER.replace("2880 measurements", "data"),
+            "the number of measurements",
+        ),
+        (
+            NUMBER_IN_NOVEMBER,
+            NUMBER_ANSWER.replace("measurements", "days"),
+            "the number of measurements",
+        ),
+        (
+            NUMBER_IN_NOVEMBER,
+            NUMBER_ANSWER.replace(" 2026", ""),
+            "the year of the last day",
+        ),
+        (
+            NUMBER_THIS_MONTH,
+            "This month (1–17 December 2026) you have 1594 measurements.",
+            "that the period has not finished",
+        ),
+    ],
+)
+def test_what_an_answer_about_the_number_leaves_out_is_reported(
+    question_id: str, answer: str, missing: str
+):
+    assert missing in score_answer(question_id, answer).missing
+
+
+@pytest.mark.parametrize(
+    ("question_id", "answer", "result"),
+    [
+        (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"measurement_count": 2879}),
+        (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"average": 7.4}),
+        (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"insufficient_data": True}),
+        # The number of measurements, when the average was asked for.
+        (ENGLISH_NOVEMBER, NOVEMBER_ANSWER, {"average": None}),
+    ],
+)
+def test_the_result_of_another_metric_is_wrong(
+    question_id: str, answer: str, result: dict[str, Any]
+):
+    [call] = make_run(question_id, "")["tool_calls"]
+    changed = call | {"result": call["result"] | result}
+
+    assert score_answer(question_id, answer, tool_calls=[changed]).wrong
 
 
 def test_a_value_of_another_period_in_tool_calls_is_wrong():
@@ -398,6 +492,22 @@ def test_the_report_keeps_the_results_apart(tmp_path):
     assert "| Right refusals | 1 of 1 (100.0%) |" in report
     assert "Questions whose repeats differ: 1" in report
     assert "| average | en | 2 | 2 | 0 | 0 | 1 |" in report
+
+
+def test_the_report_has_the_shares_of_each_metric(tmp_path):
+    average = NOVEMBER_ANSWER.replace("VALUE", average_of(ENGLISH_NOVEMBER))
+    runs = score_runs(
+        make_run(ENGLISH_NOVEMBER, average),
+        make_run(NUMBER_IN_NOVEMBER, NUMBER_ANSWER),
+        make_run(NUMBER_IN_NOVEMBER, "Which period?", tool_calls=[], repeat=2),
+        make_run(NUMBER_THIS_MONTH, None, status=502, tool_calls=[]),
+        make_run(NUMBER_IN_NOVEMBER, NUMBER_ANSWER.replace("2880", "9"), repeat=3),
+    )
+
+    report = build_report(runs, tmp_path / "none.json")
+
+    assert "| average | 1 | 0 of 1 (0.0%) | 0 of 1 (0.0%) |" in report
+    assert "| measurement_count | 4 | 2 of 4 (50.0%) | 1 of 4 (25.0%) |" in report
 
 
 def test_verdicts_of_a_reader_are_kept_while_the_answer_is_the_same(tmp_path):

@@ -80,6 +80,8 @@ def build_report(runs: Sequence[Scored], verdicts_path: Path) -> str:
         _describe(runs),
         "## Results",
         _describe_results(supported, unsupported, runs, _read_verdicts(verdicts_path)),
+        "## Metrics",
+        _describe_metrics(supported),
         "## Groups",
         _describe_groups(runs),
         "## Scenarios that must be refused",
@@ -185,6 +187,21 @@ def _describe_results(
         ),
     ]
     return _table(("Result", "Runs", "Required"), rows)
+
+
+def _describe_metrics(runs: Sequence[Scored]) -> str:
+    rows = []
+    for metric in dict.fromkeys(r.run["question"]["metric"] for r in runs):
+        some = [r for r in runs if r.run["question"]["metric"] == metric]
+        rows.append(
+            (
+                metric,
+                str(len(some)),
+                _share(some, lambda r: r.score.outcome is not Outcome.ANSWER),
+                _share(some, lambda r: r.score.wrong),
+            )
+        )
+    return _table(("Metric", "Runs", "Needless refusals and errors", "Wrong"), rows)
 
 
 def _describe_groups(runs: Sequence[Scored]) -> str:
