@@ -73,7 +73,7 @@ class PartOfTimeError(QuestionError):
 
 
 class OwnLimitsError(QuestionError):
-    """It asks how the average relates to a limit."""
+    """It has a limit of its own, such as "above 8"."""
 
 
 def read_period(question: str) -> Period:

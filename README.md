@@ -121,7 +121,7 @@ python -m benchmark report benchmark/results/FILE.jsonl         # score again, w
 
 - **Results** are in `benchmark/results/`, which Git ignores: one JSON line per run with everything the model said, and a report next to it. With `--output` and an existing file, an interrupted run goes on.
 - **Explanations** are read by a person. `FILE.verdicts.json` has the answers of the first repeat and a checklist. Set `right` to `true` or `false`, then build the report again.
-- **Questions** are in [`benchmark/questions.toml`](benchmark/questions.toml), each with its expected result. A new one needs no code, unless it is about a metric that the scoring does not know yet. Scenarios that are not done yet are expected to be refused. Those of the group `unseen` were written before the code of a scenario and are asked once when it is finished.
+- **Questions** are in [`benchmark/questions.toml`](benchmark/questions.toml), each with its expected result. A new one needs no code, unless it is about a metric that the scoring does not know yet. Scenarios that are not done yet are expected to be refused. Those of the group `unseen` were written before the code of a scenario. Their first result, with `--only unseen` when the code is finished, shows how it does with questions that it was not made for.
 - **Expected values** are calculated in `benchmark/data.py`, without the code of the application.
 
 No run may have a wrong metric, period or value.

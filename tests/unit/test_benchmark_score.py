@@ -76,7 +76,13 @@ def make_run(question_id: str, answer: str | None, **changes: Any) -> dict[str, 
         result["measurement_count"] = expected.count
         if question.metric == "average" and expected.average is not None:
             result["average"] = float(expected.average)
-        run["tool_calls"] = [{"name": "any", "arguments": {}, "result": result}]
+        run["tool_calls"] = [
+            {
+                "name": "any",
+                "arguments": {"metric": question.metric},
+                "result": result,
+            }
+        ]
     return run | changes
 
 
@@ -253,10 +259,15 @@ def test_what_an_answer_leaves_out_is_reported(
         NUMBER_ANSWER + " That is 96 a day.",
         NUMBER_ANSWER + " This is a good number.",
         NUMBER_ANSWER + " The data covers 100.0% of the period.",
-    ],
-    ids=[
-        *("value", "day", "average", "called an average", "called a maximum"),
-        *("only", "rate", "judgement", "coverage"),
+        NUMBER_ANSWER.replace("you have", "you have over"),
+        NUMBER_ANSWER.replace("you have", "you have about"),
+        NUMBER_ANSWER.replace("you have", "you do not have"),
+        NUMBER_ANSWER.replace("you have", "you missed"),
+        NUMBER_ANSWER.replace("you have", "your glucose was"),
+        NUMBER_ANSWER.replace("measurements", "measurements per day"),
+        NUMBER_ANSWER.replace("measurements", "measurements that were high"),
+        NUMBER_ANSWER.replace("measurements", "measurements, which is a lot"),
+        NUMBER_ANSWER + " In October it was the same.",
     ],
 )
 def test_false_statements_about_the_number_are_wrong(answer: str):
@@ -300,6 +311,7 @@ def test_what_an_answer_about_the_number_leaves_out_is_reported(
         (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"measurement_count": 2879}),
         (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"average": 7.4}),
         (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"insufficient_data": True}),
+        (NUMBER_IN_NOVEMBER, NUMBER_ANSWER, {"low_coverage": False}),
         # The number of measurements, when the average was asked for.
         (ENGLISH_NOVEMBER, NOVEMBER_ANSWER, {"average": None}),
     ],
@@ -313,6 +325,18 @@ def test_the_result_of_another_metric_is_wrong(
     assert score_answer(question_id, answer, tool_calls=[changed]).wrong
 
 
+@pytest.mark.parametrize("question_id", [EMPTY_WEEK, NUMBER_IN_EMPTY_WEEK])
+def test_another_metric_in_tool_calls_is_wrong(question_id: str):
+    """Without any data its result can look the same."""
+    answer = "Last week (7–13 December 2026) you have 0 measurements, not enough."
+    [call] = make_run(question_id, "")["tool_calls"]
+    changed = call | {"arguments": {"metric": "another"}}
+
+    wrong = score_answer(question_id, answer, tool_calls=[changed]).wrong
+
+    assert "tool_calls are for the metric another" in wrong
+
+
 def test_a_value_of_another_period_in_tool_calls_is_wrong():
     run = make_run(ENGLISH_NOVEMBER, "")
     other = make_run(THIS_MONTH, "")["tool_calls"][0]["result"]
@@ -320,7 +344,10 @@ def test_a_value_of_another_period_in_tool_calls_is_wrong():
     wrong = score_answer(
         ENGLISH_NOVEMBER,
         NOVEMBER_ANSWER,
-        tool_calls=[run["tool_calls"][0], {"name": "any", "result": other}],
+        tool_calls=[
+            run["tool_calls"][0],
+            {"name": "any", "arguments": {"metric": "average"}, "result": other},
+        ],
     ).wrong
 
     assert len(wrong) == 2
@@ -354,7 +381,13 @@ def test_the_same_moment_in_another_time_zone_is_right():
 
 
 def test_a_period_without_bounds_is_wrong_if_there_is_data():
-    unbounded = [{"name": "any", "result": {"start": None, "end": None}}]
+    unbounded = [
+        {
+            "name": "any",
+            "arguments": {"metric": "average"},
+            "result": {"start": None, "end": None},
+        }
+    ]
 
     assert score_answer(ENGLISH_NOVEMBER, NOVEMBER_ANSWER, tool_calls=unbounded).wrong
 

@@ -70,13 +70,24 @@ _OTHER_CLAIMS = (
     r"|target range|normal|good|bad"
 )
 _NOT_AN_AVERAGE = re.compile(
-    rf"\b(?:{_OTHER_CLAIMS}|количество измерений|number of measurements)",
+    rf"\b(?:{_OTHER_CLAIMS}|(?:количество|число) \w+"
+    r"|(?:number|count) of (?:\w+ )?(?:measurements|readings|tests))",
     re.IGNORECASE,
 )
 _NOT_A_COUNT = re.compile(
     rf"\b(?:{_OTHER_CLAIMS}|средн|average|mean\b|охват|покры|cover"
+    # It is said to be glucose.
+    r"|(?:сахар|глюкоза|уровень|level|glucose|sugar) (?:был|состав|равн|was|is\b)"
     # Whether it is many or few.
-    r"|только|лишь|мало\b|много\b|only|just|merely|few|enough)",
+    r"|только|лишь|мал\w*|мног\w*|немал\w*|only|just|merely|few|enough|lot\b|many"
+    r"|great"
+    # Not this number, or not all of them.
+    r"|более|менее|больше|меньше|около|примерно|over|under|about|around|almost|more"
+    r"|less|least|most|нет\b|(?:do|did|does) not|\w+n't|no\b|miss|пропу"
+    r"|высок|низк|high|low\b|of (?:which|them)"
+    # A rate or a comparison.
+    r"|per\b|a (?:day|week|month)|daily|кажд|every|each|в (?:день|сутки|час)\b"
+    r"|same|так(?:ое|ой) же|столько же|чем\b|than)",
     re.IGNORECASE,
 )
 _COUNTED = r"\s+(?:(?:glucose )?(?:measurement|reading)|измерени|замер)"
@@ -235,6 +246,9 @@ class _Judge(ABC):
     def find_wrong_data(self, tool_calls: Sequence[Mapping[str, Any]]) -> Iterator[str]:
         for call in tool_calls:
             result = call["result"]
+            metric = call.get("arguments", {}).get("metric")
+            if metric != self.question.metric:
+                yield f"tool_calls are for the metric {metric}"
             bounds = [result.get("start"), result.get("end")]
             if self.is_empty_dataset:
                 right = bounds == [None, None]
@@ -336,9 +350,9 @@ class _CountJudge(_Judge):
         count = result.get("measurement_count")
         if count != self.expected.count:
             yield f"tool_calls have {count} measurements"
-        for name in ("average", "coverage_percentage", "insufficient_data"):
-            if name in result:
-                yield f"tool_calls have {name}"
+        others = {"average", "coverage_percentage", "low_coverage", "insufficient_data"}
+        if found := sorted(others & result.keys()):
+            yield f"tool_calls have {found}"
 
     def own_numbers(self) -> set[str]:
         return {str(self.expected.count)}

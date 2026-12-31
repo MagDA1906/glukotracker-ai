@@ -202,8 +202,8 @@ Each database read is its own short transaction, so no connection is held while 
 | `decline` | `reason`: `other_calculation`, `several_questions`, `part_of_the_time`, `unclear_period`, `medical` or `off_topic` |
 
 - A `decline` is final, also next to an analysis or with an unknown reason. Any metric but `average` and `measurement_count` is declined as `other_calculation`. The same analysis requested twice counts as one.
-- `metric_words` have to stand in the question and to be more than words for glucose or time. Otherwise the question is declined: for "How is my sugar?" there is nothing to quote. If they are empty or just «сколько», the model can request the analysis once more. The backend does not check what the words mean. The answer always says what its value is, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many questions about other values.
-- `measurement_count` is the number of **all** measurements of the period. A question with a word for only some of them ("high", "in range", "missed"), for how often ("often", "usually") or for another value ("average") is declined as `other_calculation`, whatever the model chose: it chose this metric for "How often do I test?". The words are in `filters.py`. The list only takes answers away and never decides what is asked, and it is not complete: any other word is only noticed by the model. "Per day" and "how many days" are asked back already when the period is [read](#reading-the-period).
+- `metric_words` have to stand in the question and to be more than words for glucose or time. Otherwise the question is declined: for "How is my sugar?" there is nothing to quote. If they are empty, or do not say what is counted, as «сколько» alone, the model can request the analysis once more. The backend does not check what the words mean. The answer always says what its value is, and the [benchmark](../../README.md#benchmark-of-the-assistant) asks many questions about other values.
+- `measurement_count` is the number of **all** measurements of the period. The backend declines a choice that the words of the question contradict, as `other_calculation`: the number of measurements if there is a word for only some of them ("high", "in range", "missed"), for how often ("often", "regularly") or for another value ("average"), and the average if a number of measurements is asked for ("the average number of tests", "my average, and how many readings"). The model chose the number for "How often do I test?". The words are in `filters.py`. They only take answers away and never decide what is asked, and they are not complete: any other word is only noticed by the model. "Per day" and "how many days" are asked back already when the period is [read](#reading-the-period).
 - `past_years` is only for the model and becomes `past_months`. A month or a year without its number, as the model chooses it for «за год», is one counted back from now as well. Like every period it has to agree with the reading of the backend.
 - The backend words every refusal, in Russian if the question has Cyrillic letters and otherwise in English. It says what is available and gives an example.
 
@@ -237,7 +237,6 @@ Each database read is its own short transaction, so no connection is held while 
 - Glucose values are JSON numbers, rounded by the backend to one decimal; a half is rounded up.
 - `coverage_percentage` is the **Coverage** of the [analytics module](#time-in-range), for the period up to now if it has not finished. `low_coverage` is true if it is below 70% before rounding.
 - For an average of fewer than 4 measurements the fields after `measurement_count` are absent and `insufficient_data` is `true`. This makes it harder to learn single values but does not guarantee privacy, because periods can be varied between questions.
-
 - For the metric `measurement_count` the result ends with `measurement_count`. Any number is an answer, also 0. The **Coverage** and the 4 measurements are about how reliable an average is, so neither belongs to it.
 
 ### Reading the Period
@@ -314,7 +313,7 @@ The backend checks the text before it returns it (`app/services/assistant/explan
 |---|---|
 | `references` | A reference that is unknown, malformed or missing |
 | `numbers` | "In the last 7 days", "half", a unit or a percent sign after a reference |
-| `names` | "The maximum was `{average}`", dates in the place of a value, a name without a value as in "the average was `{average}`, above the target range" |
+| `names` | "The maximum was `{average}`", "your level was `{measurement_count}`", dates in the place of a value, a name without a value as in "the average was `{average}`, above the target range" |
 | `periods` | A period or a time that the question does not have, "before November" |
 | `comparisons` | "Higher", "rose", "most of the time", "every", "yes" |
 | `claims` | "Because of", "normal", "insulin", "not", a sentence without a reference, "only" next to the number of measurements |
@@ -327,10 +326,10 @@ The backend checks the text before it returns it (`app/services/assistant/explan
 - If the second answer breaks a rule too, the question ends with `502`. Nothing of the rejected answer is returned.
 - What is certain is repaired before the check (`cleaning.py`), because the model repeated it after a correction. Everything else stays and is rejected:
   - Formatting such as `**` is left out, because an answer is plain text.
-  - A unit that repeats the one of the value directly before it is left out, as in "`{coverage}`%", and so is a second noun, as in "`{measurement_count}` readings".
+  - A unit that repeats the one of the value directly before it is left out, as in "`{coverage}`%".
   - If the model names the period of the question but leaves out its reference, the reference is added: "In November" becomes "In November (`{period}`)". The model often repeats the words of the question, such as "in the last 48 hours", and did so again after a correction. The name is compared with the period, including its numbers.
   - A name with a number gives way to the reference, which has the name already: "In the last 7 days (`{period}`)" becomes "In `{period}`". A preposition that is then doubled is left out.
-  - The name of a kind, such as `past_months`, gives way to the reference too. After `{too_few}`, which is "2 measurements", another "measurements" is left out.
+  - The name of a kind, such as `past_months`, gives way to the reference too. After `{too_few}` and `{measurement_count}`, which are "2 measurements", another noun such as "measurements" or "readings" is left out. So is «всего» directly before the second, because it can mean "only".
   - "In last week" becomes "Last week". About a period counted back from now, "for last week" becomes "for the last week", which is its name.
 - References, digits, the inserted values and the list of plain words are exact. The other rules depend on known words, and a harmless wording can be rejected. If you find one, add it to `tests/unit/test_assistant_explanations.py`, where good answers are also damaged on purpose.
 

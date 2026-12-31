@@ -50,6 +50,12 @@ def test_the_fact_is_the_number_with_its_noun(count: int, russian: str, english:
         ),
         (EN, "You had {measurement_count} in November ({period}).", None),
         (EN, "There were {measurement_count} in November ({period}).", None),
+        (EN, "Your glucose data has {measurement_count} in November ({period}).", None),
+        (
+            RU,
+            "Количество измерений глюкозы в ноябре ({period}): {measurement_count}.",
+            None,
+        ),
         (RU, "За ноябрь ({period}) всего {measurement_count} глюкозы.", None),
         (WEEK_RU, "За {period} у вас {measurement_count}.", None),
         (WEEK_EN, "For {period} you have {measurement_count}.", None),
@@ -74,6 +80,9 @@ def test_natural_answers_are_accepted(question: str, answer: str, text: str | No
         (RU, f"{IN_RU} замеров.", f"{IN_RU}."),
         (RU, f"{IN_RU} показаний глюкозы.", f"{IN_RU} глюкозы."),
         (RU, f"{IN_RU} данных о глюкозе.", f"{IN_RU}."),
+        # It could mean "only".
+        (RU, "Есть всего {measurement_count}.", "Есть {measurement_count}."),
+        (RU, "Всего у вас {measurement_count}.", None),
         (EN, f"{IN_EN} measurements.", f"{IN_EN}."),
         (EN, f"{IN_EN} glucose readings.", f"{IN_EN}."),
         (EN, f"{IN_EN} data points.", f"{IN_EN}."),
@@ -111,7 +120,27 @@ def test_measurements_are_named_once(question: str, answer: str, expected: str |
         (RU, f"{IN_RU} в целевом диапазоне.", Rule.NAMES),
         (EN, f"{IN_EN}. The data covers the period.", Rule.NAMES),
         (EN, "Your data in November ({measurement_count}): {period}.", Rule.NAMES),
+        # A value of glucose, or the length of the period.
+        (EN, "In November ({period}) your level was {measurement_count}.", Rule.NAMES),
+        (
+            EN,
+            "In November ({period}) your blood sugar is {measurement_count}.",
+            Rule.NAMES,
+        ),
+        (
+            RU,
+            "В ноябре ({period}) уровень сахара составил {measurement_count}.",
+            Rule.NAMES,
+        ),
+        (
+            RU,
+            "В ноябре ({period}) значение глюкозы равно {measurement_count}.",
+            Rule.NAMES,
+        ),
+        (RU, "Период ({period}) составил {measurement_count}.", Rule.NAMES),
         # Whether it is many or few.
+        (EN, "In November ({period}) you have but {measurement_count}.", Rule.CLAIMS),
+        (EN, "In November ({period}) you have over {measurement_count}.", Rule.CLAIMS),
         (EN, "In November ({period}) you have only {measurement_count}.", Rule.CLAIMS),
         (EN, "In November ({period}) you have just {measurement_count}.", Rule.CLAIMS),
         (RU, "В ноябре ({period}) у вас только {measurement_count}.", Rule.CLAIMS),
@@ -152,6 +181,10 @@ def test_false_answers_are_rejected(question: str, answer: str, rule: Rule):
         (
             "What was my average in November?",
             "In November ({period}) you have {average} measurements.",
+        ),
+        (
+            "Средний сахар в ноябре",
+            "В ноябре ({period}) средний составил {average}, это число измерений.",
         ),
     ],
 )

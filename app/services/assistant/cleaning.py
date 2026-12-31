@@ -43,6 +43,10 @@ _NEEDLESS_AFTER_COUNT = re.compile(
     r"(?: (?:of|in|for) the period(?!\w)| периода(?!\w))?",
     re.IGNORECASE,
 )
+# «Всего 3 измерения» can mean "only 3".
+_NEEDLESS_BEFORE_COUNT = re.compile(
+    rf"(?<!\w)всего (?={{{FactKind.MEASUREMENT_COUNT}}})", re.IGNORECASE
+)
 _DATES = f"{{{FactKind.PERIOD}}}"
 _WORD = re.compile(r"\w+")
 # Not "of" or "before", which would mean something else before a reference.
@@ -91,6 +95,7 @@ def clean(text: str, facts: Facts, *, period: Period, russian: bool) -> str:
     text = _FORMATTING.sub(lambda match: match["braces"] or "", text)
     text = _REPEATED_UNIT.sub(without_unit, text)
     text = _NEEDLESS_AFTER_COUNT.sub("", text)
+    text = _NEEDLESS_BEFORE_COUNT.sub("", text)
     if isinstance(period, _COUNTED_BACK):
         text = _SHORT_NAME.sub(r"\1 the ", text)
     if FactKind.PERIOD in facts and _DATES not in text:

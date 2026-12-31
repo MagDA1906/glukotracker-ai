@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from httpx import AsyncClient, Response
 
-from app.llm.provider import TextAnswer, ToolRequests
+from app.llm.provider import TextAnswer, ToolRequest, ToolRequests
 from tests.assistant import (
+    analyze,
     ask,
     count,
     create_dataset,
@@ -214,13 +215,36 @@ async def test_a_low_coverage_does_not_matter_for_the_number(
         "How many different values are there?",
         "Сколько разных значений сахара было в ноябре?",
         "Сколько измерений подряд в ноябре?",
+        "How many abnormal readings are there?",
+        "How many readings were over ten last week?",
+        "How many times did I exceed the threshold?",
+        "How many readings were too large?",
+        "How many readings were in the red?",
+        "How many times did my sugar go up yesterday?",
+        "What percentage of readings do I have in November?",
+        "How many readings are lacking?",
+        "Сколько завышенных измерений за неделю?",
+        "Сколько аномальных измерений?",
+        "Сколько измерений свыше десяти?",
+        "Сколько измерений в красной зоне?",
+        "Сколько раз сахар рос вчера?",
+        "Сколько раз зашкаливало за неделю?",
+        "Сколько измерений не хватает в ноябре?",
+        "Какая доля измерений в ноябре?",
         # How often, and the number for something else than the whole period.
         "Как часто я меряю сахар?",
         "С какой частотой я мерил сахар в ноябре?",
         "Сколько измерений я обычно делаю?",
         "Среднее число измерений за неделю",
         "Сколько измерений в среднем за ноябрь?",
+        "Сколько измерений я делаю за день?",
+        "Сколько раз за день я меряю сахар?",
+        "Насколько регулярно я мерил сахар в ноябре?",
+        "С какой периодичностью я меряю сахар?",
         "How often do I test?",
+        "How regularly do I test?",
+        "At what interval do I test?",
+        "How many readings do I take over a day?",
         "How frequently did I test in November?",
         "How many readings do I usually have?",
         "Average number of measurements last week",
@@ -228,6 +252,10 @@ async def test_a_low_coverage_does_not_matter_for_the_number(
         "Сколько измерений и какой минимум за неделю?",
         "Сколько измерений и какой максимум за неделю?",
         "Больше ли измерений в ноябре?",
+        "Сколько измерений за неделю и какой был сахар?",
+        "Сколько измерений за месяц, это мало?",
+        "How many readings do I have and what is my HbA1c?",
+        "Is the number of readings sufficient?",
         "How many readings do I have and what was my lowest last week?",
         "Did I test more in November?",
         # What there should be.
@@ -304,6 +332,10 @@ async def test_numbers_per_time_and_of_days_never_reach_the_model(
         "I need the number of my readings over all time",
         "Мне нужно количество измерений",
         "Хорошо, а сколько у меня измерений?",
+        "Good night! How many readings do I have?",
+        "I mean, how many readings do I have?",
+        "How many readings under my account?",
+        "Сколько измерений я сделал за всё время?",
     ],
 )
 async def test_common_words_do_not_prevent_the_number(
@@ -351,6 +383,8 @@ async def test_a_number_without_a_quote_can_be_requested_again(
     [
         ("Сколько у меня данных?", "Сколько данных"),
         ("Сколько данных о глюкозе у меня есть?", "сколько данных"),
+        ("Сколько у меня данных?", "Сколько у меня данных"),
+        ("Сколько у меня есть значений?", "Сколько у меня есть значений"),
         ("Сколько значений в базе?", "Сколько значений"),
         ("Сколько всего измерений?", "Сколько всего"),
         ("How much data do I have?", "How much data"),
@@ -386,7 +420,7 @@ async def test_how_much_glucose_does_not_ask_for_the_number(
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "choices",
-    [[count(""), count("")], [count("how many")], [count("my sugar")]],
+    [[count("")] * 2, [count("how many")], [count("my sugar")] * 2],
     ids=["empty twice", "not in the question", "only glucose"],
 )
 async def test_a_number_that_the_question_does_not_ask_for_is_declined(
@@ -396,3 +430,69 @@ async def test_a_number_that_the_question_does_not_ask_for_is_declined(
     use_provider(ScriptedProvider(*choices, explain))
 
     assert_no_values(await ask(client, dataset_id, question="How is my sugar?"))
+
+
+# --- The other metric ---
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        ("Сколько измерений за ноябрь?", "Сколько измерений"),
+        ("Сколько раз я мерил сахар в ноябре?", "Сколько раз я мерил"),
+        ("Сколько данных за ноябрь?", "Сколько данных"),
+        ("Среднее число измерений за ноябрь", "Среднее"),
+        ("Каково среднее количество замеров?", "среднее"),
+        ("Средний сахар и сколько измерений за ноябрь?", "Средний"),
+        ("How many readings in November?", "How many readings"),
+        ("How many times did I test in November?", "How many times did I test"),
+        ("Average number of measurements in November", "Average"),
+        ("How many readings do I usually have?", "usually"),
+        ("What's my average and how many readings is it based on?", "average"),
+        ("What is my average reading count?", "average"),
+    ],
+)
+async def test_the_average_is_no_answer_about_the_number(
+    client: AsyncClient,
+    use_provider: UseProvider,
+    use_now: UseNow,
+    question: str,
+    words: str,
+):
+    use_now(NOW)
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    in_november = re.search("ноябр|November", question) is not None
+    chosen = analyze("month", month=11) if in_november else analyze()
+    [request] = chosen.requests
+    arguments = request.arguments | {"metric_words": words}
+    use_provider(
+        ScriptedProvider(ToolRequests((ToolRequest(request.name, arguments),)), explain)
+    )
+
+    assert_no_values(await ask(client, dataset_id, question=question))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        ("Какой средний сахар по всем замерам?", "средний"),
+        ("Сколько в среднем показывал глюкометр?", "в среднем"),
+        ("What do my readings average?", "average"),
+        ("How many mmol/L is my average?", "average"),
+    ],
+)
+async def test_the_average_of_measurements_is_still_an_average(
+    client: AsyncClient, use_provider: UseProvider, question: str, words: str
+):
+    dataset_id = await create_dataset(client, MEASUREMENTS)
+    [request] = analyze().requests
+    arguments = request.arguments | {"metric_words": words}
+    use_provider(
+        ScriptedProvider(ToolRequests((ToolRequest(request.name, arguments),)), explain)
+    )
+
+    response = await ask(client, dataset_id, question=question)
+
+    assert re.search("ммоль/л|mmol/L", response.json()["answer"])
